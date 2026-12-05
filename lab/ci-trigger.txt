@@ -1,1 +1,2 @@
 ORION LAB validation — free quota confirmed by account screenshots. No deployment.
+Retry 2: Ubuntu 24.04 and Playwright 1.56.1; audit gate; no deployment.
