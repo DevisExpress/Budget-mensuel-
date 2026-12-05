@@ -4,6 +4,6 @@
     "test": "playwright test --config playwright.config.cjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.51.1"
+    "@playwright/test": "1.56.1"
   }
 }
