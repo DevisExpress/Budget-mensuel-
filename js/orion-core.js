@@ -137,6 +137,7 @@
     restoreValues(storage,j.before);storage.removeItem(JOURNAL);
   }
   function atomicWrite(storage, values) {
+    if(!record(values)||Object.entries(values).some(([k,v])=>!['bgt4','orion_plus_v6','orion_v21_goals','orion_backups_v1'].includes(k)||(v!==null&&typeof v!=='string')))throw Error('Écriture incompatible.');
     if(storage.getItem(JOURNAL)!==null)throw Error('Récupération du journal requise avant enregistrement.');
     const changed=Object.fromEntries(Object.entries(values).filter(([k,v])=>storage.getItem(k)!==v));
     if(!Object.keys(changed).length)return;
