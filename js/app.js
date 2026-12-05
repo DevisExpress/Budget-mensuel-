@@ -1060,6 +1060,9 @@
     openSheet('À payer ce mois', body);
   }
 
+  function localIntelligence(){const now=today(),start=now.slice(0,7),months={};for(let i=0;i<14;i++){const k=monthKeyAdd(start,i),m=projectMonth(k);for(const r of m.expenses||[]){const t=budget.recurringTemplates.find(t=>t.id===r.templateId);r.annual=!!t&&num(t.interval)===12;}months[k]=m;}const current=months[start];const opening=ORION_CORE.totals(current).current;return {now,months,opening};}
+  function intelligenceCard(){try{const x=localIntelligence(),r=ORION_INTELLIGENCE.analyze({today:x.now,months:x.months,opening:x.opening});return '<section class="card"><div class="sec-head"><h2>ORION · Intelligence locale</h2></div><p>Prévisions selon les opérations enregistrées, sans garantie de revenus futurs. Solde de départ : solde calculé du mois courant.</p>'+r.predict.map(p=>'<p><b>'+p.days+' jours : '+eur(p.balance)+'</b> · sans revenus attendus : '+eur(p.withoutIncome)+'</p>').join('')+(r.protect.length?'<p>Vigilance : déficit possible dans les échéances connues.</p>':'')+'<p>Health : '+(r.health?r.health.score+'/100 — marge budgétaire prévue, hors épargne et patrimoine':'données insuffisantes')+'</p><p>Optimize : catégories à examiner, sans économie présumée.</p>'+r.optimize.map(p=>'<p>'+esc(CATS[p.category]||p.category)+' : '+eur(p.amount)+'</p>').join('')+'<p>Rendez-vous : provisions indicatives, à vérifier avec les réserves existantes.</p>'+r.rendezvous.slice(0,5).map(p=>'<p>'+esc(p.name)+' : '+eur(p.monthly)+'/mois</p>').join('')+'<p>Opérations non datées ou revenus en retard exclus : '+r.unknown.length+'</p><label>Simulate · dépense supplémentaire (€)<input type="number" min="0" step="0.01" id="orionScenario" value="0"></label><p id="orionScenarioResult" aria-live="polite"></p></section>';}catch(e){return '<section class="card">Intelligence locale indisponible : vérifie les données.</section>';}}
+  document.addEventListener('input',e=>{if(e.target.id!=='orionScenario')return;const n=Number(e.target.value),out=document.getElementById('orionScenarioResult');if(!out)return;if(!Number.isFinite(n)||n<0||n>1e9){out.textContent='Montant invalide';return}const x=localIntelligence(),r=ORION_INTELLIGENCE.analyze({today:x.now,months:x.months,opening:x.opening,scenario:n});out.textContent='Simulation à 30 jours : '+eur(r.predict[1].balance)+' — aucune donnée modifiée';});
   function renderHome() {
     setTitle('ORION');
     const t = totals(), mo = monthObj();
@@ -1149,6 +1152,7 @@
         <div class="home-barrow"><span class="d1">Revenus reçus ${eur(t.pin)}</span><span class="d2">Dépenses prévues ${eur(t.tex)}</span></div>
       </section>
 
+      ${intelligenceCard()}
       <section class="orion-forecast" aria-label="Situation financière"><button data-home-explain="projection" class="${projection<0?'negative':''}"><small>Solde prévisionnel après épargne</small><strong>${eur(projection)}</strong></button><button data-home-topay><small>Dépenses restant à régler</small><strong>${eur(aPayer)}</strong></button></section>
       <section class="home-quick">
         <button data-go="goals"><span class="qi">◎</span>Objectifs</button>
