@@ -1,0 +1,25 @@
+name: ORION LAB tests
+on:
+  push:
+    branches: [orion-next]
+    paths: ['lab/ci-trigger.txt']
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.ref == 'refs/heads/orion-next'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          for f in tests/*.cjs; do node "$f" || exit 1; done
+      - run: npm install --ignore-scripts
+        working-directory: lab
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: lab
+      - run: npm test
+        working-directory: lab
