@@ -810,7 +810,7 @@
      9. RENDU — en-tête, navigation
      ------------------------------------------------------------------- */
   function setTitle(t, showPeriod = true) { $('#title').textContent = t; $('#periodBtn').style.display = showPeriod ? '' : 'none'; $('#periodBtn').textContent = `${ML[month]} ${year}⌄`; }
-  function navActive() { $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); }
+  function navActive() { $('#nav button').forEach(b => {const active=b.dataset.page===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}); }
   function updateBadge() { const c = upcomingExpenses().filter(r => { const d = daysUntilDate(r.dueDate); return d != null && d >= 0 && d <= 7; }).length; $('#bellBadge').hidden = !c; $('#bellBadge').textContent = c; }
 
   function render() {
@@ -1058,7 +1058,7 @@
   }
 
   function renderHome() {
-    setTitle('Budget Orion');
+    setTitle('ORION');
     const t = totals(), mo = monthObj();
     const solde = t.current, engage = t.tex, aPayer = t.future, projection = t.final;
     const pendingRecognized=mo.income.filter(r=>!r.paid && (r.auto || /salaire|paie|pay/i.test(r.name||''))).length;
@@ -1069,6 +1069,8 @@
     const jours = daysLeftInSelectedMonth();
     const events = homeTimelineEvents();
     const ins = homeInsights();
+    const priority = ins.filter(i=>i.level==='critical'||i.level==='action');
+    const otherInsights = ins.filter(i=>!priority.includes(i));
 
     const sv = homeSavingsInfo();
     const goal = primaryGoal();
@@ -1111,6 +1113,7 @@
 
     $('#view').innerHTML = `<div class="stack">
       ${setupHint}
+      ${priority.length ? `<section class="card home-ins"><div class="sec-head"><h2>À anticiper</h2></div>${priority.map(i=>`<div class="insight-row lvl-${i.level} clickable" ${i.attr}><span class="insight-ic">${i.icon}</span><span>${i.text}</span><span class="tl-chev">›</span></div>`).join('')}</section>` : ''}
       <section class="home-main">
         <div class="home-fidelity-top">
           <button class="home-fidelity-balance" data-home-explain="solde">
@@ -1143,6 +1146,7 @@
         <div class="home-barrow"><span class="d1">Revenus reçus ${eur(t.pin)}</span><span class="d2">Dépenses prévues ${eur(t.tex)}</span></div>
       </section>
 
+      <section class="orion-forecast" aria-label="Situation financière"><button data-home-explain="projection" class="${projection<0?'negative':''}"><small>Solde prévisionnel après épargne</small><strong>${eur(projection)}</strong></button><button data-home-topay><small>Dépenses restant à régler</small><strong>${eur(aPayer)}</strong></button></section>
       <section class="home-quick">
         <button data-go="goals"><span class="qi">◎</span>Objectifs</button>
         <button data-go="strategy"><span class="qi">↗</span>Ma stratégie</button>
@@ -1152,7 +1156,7 @@
         <button data-go="plus"><span class="qi">•••</span>Plus</button>
       </section>
 
-      ${ins.length ? `<section class="card home-ins"><div class="sec-head"><h2>Ce que Budget Orion remarque</h2></div>${ins.map(i => `<div class="insight-row lvl-${i.level} clickable" ${i.attr}><span class="insight-ic">${i.icon}</span><span>${i.text}</span><span class="tl-chev">›</span></div>`).join('')}</section>` : ''}
+      ${otherInsights.length ? `<section class="card home-ins"><div class="sec-head"><h2>Ce que ORION remarque</h2></div>${otherInsights.map(i => `<div class="insight-row lvl-${i.level} clickable" ${i.attr}><span class="insight-ic">${i.icon}</span><span>${i.text}</span><span class="tl-chev">›</span></div>`).join('')}</section>` : ''}
 
       <section class="card">
         <div class="sec-head"><h2>À venir</h2><button class="link" data-go="planning">Voir tout ›</button></div>
