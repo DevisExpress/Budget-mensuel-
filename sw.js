@@ -1,5 +1,5 @@
-const CACHE='budget-orion-next-premium-20261205d';
-const CORE=['./','./index.html','./css/app.css','./css/orion-home.css','./css/orion-expenses.css','./css/orion-planning.css','./css/orion-analysis.css','./css/orion-savings.css','./css/orion-goals.css','./css/orion-consolidation.css','./css/orion-premium.css','./js/orion-gestures.js','./js/orion-core.js','./js/orion-intelligence.js','./js/brands.js','./js/app.js','./manifest.webmanifest','./icons/orion-icon.svg','./icons/orion-192.png','./icons/orion-512.png','./confidentialite.html','./assistance.html'];
+const CACHE='budget-orion-next-premium-20261205e';
+const CORE=['./','./index.html','./css/app.css','./css/orion-home.css','./css/orion-expenses.css','./css/orion-planning.css','./css/orion-analysis.css','./css/orion-savings.css','./css/orion-goals.css','./css/orion-consolidation.css','./css/orion-premium.css','./js/orion-gestures.js','./js/orion-core.js','./js/orion-intelligence.js','./js/orion-assistant.js','./js/brands.js','./js/app.js','./manifest.webmanifest','./icons/orion-icon.svg','./icons/orion-192.png','./icons/orion-512.png','./confidentialite.html','./assistance.html'];
 // Install a complete asset set. Activate after old windows close, avoiding mixed versions.
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(CORE))));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('budget-orion-')&&k!==CACHE).map(k=>caches.delete(k))))));
