@@ -1,0 +1,42 @@
+{
+  "budget": {
+    "currentYear": 2026,
+    "currentMonth": 0,
+    "monthlyData": {
+      "2026-01": {
+        "expenses": [
+          {
+            "id": "a",
+            "name": "Loyer fictif",
+            "amount": 800
+          }
+        ]
+      }
+    },
+    "months": {
+      "0": {
+        "expenses": [
+          {
+            "id": "a",
+            "name": "Loyer fictif",
+            "amount": 850
+          },
+          {
+            "id": "b",
+            "name": "Transport fictif",
+            "amount": 40
+          }
+        ]
+      },
+      "1": {
+        "income": [
+          {
+            "id": "c",
+            "name": "Salaire fictif",
+            "amount": 2500
+          }
+        ]
+      }
+    }
+  }
+}
