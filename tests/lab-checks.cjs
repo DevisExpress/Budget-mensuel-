@@ -1,0 +1,1 @@
+require('../js/orion-core.js');const C=globalThis.ORION_CORE;const b={currentYear:2026,monthlyData:{'2026-01':{expenses:[{id:'a',amount:20,meta:{x:1,y:2}}]}},months:{0:{expenses:[{meta:{y:2,x:1},amount:20,id:'a'}]}}};const r=[C.migrationConflicts(b).length===0,C.sumMoney([.1,.2,-.1])===.2];console.log(r);process.exitCode=r.every(Boolean)?0:1;
