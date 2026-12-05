@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS ai_usage(day TEXT NOT NULL, subject TEXT NOT NULL, n INTEGER NOT NULL CHECK(n>0), PRIMARY KEY(day,subject));
+CREATE INDEX IF NOT EXISTS ai_usage_day ON ai_usage(day);
