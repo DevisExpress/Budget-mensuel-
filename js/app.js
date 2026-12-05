@@ -724,7 +724,7 @@ function startOrion() {
   /* ---------------------------------------------------------------------
      6. POCHES D'ÉPARGNE
      ------------------------------------------------------------------- */
-  function pocketsTotal() { return extra.pockets.reduce((s, p) => s + num(p.balance), 0); }
+  function pocketsTotal() { return Core.sumMoney(extra.pockets.map(p=>num(p.balance))); }
   function securityPocket() { return extra.pockets.find(p => p.security) || extra.pockets[0]; }
   function essentialMonthlyExpenses() {
     const cur = catTotals(monthObj(), false);
@@ -997,7 +997,7 @@ function startOrion() {
 
   function homeSavingsInfo() {
     const mo = monthObj(), t = totals();
-    const engagement = (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0);
+    const engagement = Core.sumMoney((extra.pockets || []).map(p=>num(p.monthlyTarget)));
     const validated = !!(mo.savings && mo.savings.paid);
     const amount = num(mo.savings?.amount);
     const realized = validated ? amount : 0;
@@ -1452,7 +1452,7 @@ function startOrion() {
     const mo = monthObj(), t = totals(mo);
     const instMonthly = installmentItems().reduce((s, i) => s + num(i.amount), 0);
     const instCount = installmentItems().length;
-    const engagement = (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0);
+    const engagement = Core.sumMoney((extra.pockets || []).map(p=>num(p.monthlyTarget)));
     const incCount = (mo.income || []).length, expCount = (mo.expenses || []).length;
     return { rev: t.tin, dep: t.tex, ech: instMonthly, epg: engagement, incCount, expCount, instCount };
   }
@@ -1928,7 +1928,7 @@ function startOrion() {
      MOTEUR D'ÉPARGNE CENTRALISÉ — prévu ≠ réalisé. Source unique : m.savings.
      planned = snapshot d'engagement (additif) sinon engagement live.
      ===================================================================== */
-  function svBaseEngagement() { return (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0); }
+  function svBaseEngagement() { return Core.sumMoney((extra.pockets || []).map(p=>num(p.monthlyTarget))); }
   function svCatchupPerMonth(k) {
     const c = extra.savingsCatchup; if (!c || !c.months) return 0;
     // fenêtre [startKey , startKey+months-1]
@@ -1969,8 +1969,8 @@ function startOrion() {
     const regularity = evaluable.length ? Math.round((respected / evaluable.length) * 100) : 0;
     const rk = svRealKey();
     const applicable = rows.filter(r => r.key <= rk && r.planned > 0);
-    const plannedTotal = applicable.reduce((s, r) => s + r.planned, 0);
-    const realizedTotal = applicable.reduce((s, r) => s + r.realized, 0);
+    const plannedTotal = Core.sumMoney(applicable.map(r=>r.planned));
+    const realizedTotal = Core.sumMoney(applicable.map(r=>r.realized));
     const retard = evaluable.reduce((s, r) => s + Math.max(r.planned - r.realized, 0), 0);
     const avance = evaluable.reduce((s, r) => s + Math.max(r.realized - r.planned, 0), 0);
     const retardNet = Math.max(0, retard - avance);
