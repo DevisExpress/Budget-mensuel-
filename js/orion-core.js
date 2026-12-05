@@ -108,21 +108,23 @@
     const b=copy(raw);
     if(b.currentYear!=null)b.currentYear=+b.currentYear;if(b.currentMonth!=null)b.currentMonth=+b.currentMonth;
     b.monthlyData=b.monthlyData||{};
-    if (!Object.keys(b.monthlyData).length && b.years) for(const [y,obj] of Object.entries(b.years)) for(const [m,v] of Object.entries(obj.months)) b.monthlyData[`${y}-${String(+m+1).padStart(2,'0')}`]=v;
-    if (!Object.keys(b.monthlyData).length && b.months) for(const [m,v] of Object.entries(b.months)) b.monthlyData[`${b.currentYear||new Date().getFullYear()}-${String(+m+1).padStart(2,'0')}`]=v;
+    const importMonth=(y,m,v)=>{if(!/^\d{4}$/.test(String(y))||!/^\d{1,2}$/.test(m)||+m>11)return;const k=y+'-'+String(+m+1).padStart(2,'0');if(!Object.hasOwn(b.monthlyData,k))b.monthlyData[k]=copy(v);};
+    if(b.years)for(const [y,obj] of Object.entries(b.years))for(const [m,v] of Object.entries(obj.months))importMonth(y,m,v);
+    if(b.months)for(const [m,v] of Object.entries(b.months))importMonth(b.currentYear||new Date().getFullYear(),m,v);
     for(const m of Object.values(b.monthlyData)) {m.income=m.income||[];m.expenses=m.expenses||[];m.meta=m.meta||{};m.savings=m.savings||{amount:0,paid:false,date:''};}
     b.recurringTemplates=b.recurringTemplates||[];
     b.recurringTemplates.forEach(t=>{t.skipMonths=t.skipMonths||[];t.overrides=t.overrides||{};});
     return b;
   }
   function totals(m) {
+    const add=(a,b)=>{const v=a+b;if(!Number.isSafeInteger(v))throw Error('Limite numérique cumulée dépassée.');return v;};
     let tin=0,tex=0,pin=0,pex=0;
-    for(const r of m.income||[]) {tin+=cents(r.amount);if(r.paid===true)pin+=cents(r.amount);}
-    for(const r of m.expenses||[]) {tex+=cents(r.amount);if(r.paid===true)pex+=cents(r.amount);}
+    for(const r of m.income||[]) {tin=add(tin,cents(r.amount));if(r.paid===true)pin=add(pin,cents(r.amount));}
+    for(const r of m.expenses||[]) {tex=add(tex,cents(r.amount));if(r.paid===true)pex=add(pex,cents(r.amount));}
     const opening=cents(m.meta?.openingBalance),sav=cents(m.savings?.amount);
     const outSaving=m.savings?.paid && m.savings?.fromAccount ? sav : 0;
     const projectedSaving=m.savings?.fromAccount ? sav : 0;
-    return {tin:tin/100,tex:tex/100,pin:pin/100,pex:pex/100,sav:sav/100,opening:opening/100,outSaving:outSaving/100,projectedSaving:projectedSaving/100,current:(opening+pin-pex-outSaving)/100,final:(opening+tin-tex-projectedSaving)/100,future:(tex-pex)/100,remaining:(opening+tin-tex-projectedSaving)/100,pct:tin?Math.round(tex/tin*100):0,paidPct:tex?Math.round(pex/tex*100):0};
+    return {tin:tin/100,tex:tex/100,pin:pin/100,pex:pex/100,sav:sav/100,opening:opening/100,outSaving:outSaving/100,projectedSaving:projectedSaving/100,current:add(add(add(opening,pin),-pex),-outSaving)/100,final:add(add(add(opening,tin),-tex),-projectedSaving)/100,future:(tex-pex)/100,remaining:add(add(add(opening,tin),-tex),-projectedSaving)/100,pct:tin?Math.round(tex/tin*100):0,paidPct:tex?Math.round(pex/tex*100):0};
   }
   function restoreValues(storage, values) {
     for(const [k,v] of Object.entries(values)) {
@@ -136,7 +138,8 @@
     if(j.version!==1 || Object.keys(j.before||{}).some(k=>!['bgt4','orion_plus_v6','orion_v21_goals','orion_backups_v1'].includes(k)) || !record(j.before) || Object.values(j.before).some(v=>v!==null&&typeof v!=='string'))throw Error('Journal de sauvegarde incompatible.');
     restoreValues(storage,j.before);storage.removeItem(JOURNAL);
   }
-  function atomicWrite(storage, values) {
+  function atomicWrite(storage, values, expected) {
+    if(expected&&Object.entries(expected).some(([k,v])=>storage.getItem(k)!==v))throw Error('Conflit de stockage : recharge le budget.');
     if(!record(values)||Object.entries(values).some(([k,v])=>!['bgt4','orion_plus_v6','orion_v21_goals','orion_backups_v1'].includes(k)||(v!==null&&typeof v!=='string')))throw Error('Écriture incompatible.');
     if(storage.getItem(JOURNAL)!==null)throw Error('Récupération du journal requise avant enregistrement.');
     const changed=Object.fromEntries(Object.entries(values).filter(([k,v])=>storage.getItem(k)!==v));
