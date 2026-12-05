@@ -8,7 +8,7 @@
    orion_plus_v3/v4). Rien n'est jamais supprimé silencieusement : une
    sauvegarde horodatée est créée avant chaque migration de schéma.
    ========================================================================= */
-(() => {
+function startOrion() {
   'use strict';
   const Core = window.ORION_CORE;
   try {
@@ -267,6 +267,9 @@
   const BASE_CATS = { ...CATS };
   function refreshCategories() { Object.keys(CATS).forEach(k=>delete CATS[k]);Object.assign(CATS,BASE_CATS);(extra.categories||[]).forEach(c=>{CATS[c.id]=c.name;COLORS[c.id]='#168957';}); }
   refreshCategories(); lastCommitted=stateCopy();lastDisk=diskState();
+  const migrationButton=document.createElement('button');migrationButton.type='button';migrationButton.textContent='Examiner les anciennes transactions';migrationButton.className='action';migrationButton.style.margin='8px';document.body.append(migrationButton);
+  migrationButton.onclick=()=>{const old=document.getElementById('orionMigrationReview');if(old){old.remove();return;}const panel=document.createElement('section');panel.id='orionMigrationReview';panel.className='card';panel.setAttribute('role','region');panel.setAttribute('aria-label','Conflits de migration');const title=document.createElement('h2');title.textContent='Comparaison des transactions anciennes';panel.append(title);const conflicts=Core.migrationConflicts(budget);if(!conflicts.length)panel.append('Aucun conflit de transaction identifié.');for(const c of conflicts.slice(0,30)){const block=document.createElement('div');const desc=document.createElement('pre');desc.style.whiteSpace='pre-wrap';desc.textContent=c.k+' — '+c.kind+' — '+c.source+'\nAncienne : '+JSON.stringify(c.row)+'\nActuelles : '+JSON.stringify(c.current);block.append(desc);for(const [choice,label] of [['keep','Conserver les données actuelles'],['add','Ajouter cette transaction ancienne']]){const btn=document.createElement('button');btn.type='button';btn.textContent=label;btn.onclick=guard(()=>{if(!confirm(label+' ? Les données historiques restent conservées.'))return;budget=Core.resolveMigration(budget,c.token,choice);saveBudget();afterCommit(()=>{panel.remove();render();});});block.append(btn);}panel.append(block);}if(conflicts.length>30)panel.append('30 premiers conflits affichés. Rouvre après validation.');migrationButton.after(panel);};
+
   window.addEventListener('storage',e=>{if(lastDisk && Object.hasOwn(lastDisk,e.key))actionError(concurrentError());});
   if (budget.__justMigrated) { delete budget.__justMigrated; saveBudget(); }
 
@@ -1633,7 +1636,7 @@
     const months = keys.map(anMonthAgg);
     const avail = months.filter(x => x.has);
     const n = avail.length || 1;
-    const S = f => avail.reduce((s, x) => s + f(x), 0);
+    const S = f => Core.sumMoney(avail.map(f));
     const incomeReal = S(x => x.income), expenseReal = S(x => x.expense), saved = incomeReal - expenseReal, realizedSav = S(x => x.realizedSav);
     const incomePlan = S(x => x.incomePlan), expensePlan = S(x => x.expensePlan);
     const retention = incomeReal > 0 ? (saved / incomeReal) * 100 : 0;
@@ -1644,7 +1647,7 @@
     const len = keys.length, prevEnd = monthKeyAdd(start, -1), prevKeys = [];
     let c = monthKeyAdd(prevEnd, -(len - 1)), g = 0; while (c <= prevEnd && g < 600) { prevKeys.push(c); c = monthKeyAdd(c, 1); g++; }
     const prevAvail = prevKeys.map(anMonthAgg).filter(x => x.has);
-    const pS = f => prevAvail.reduce((s, x) => s + f(x), 0);
+    const pS = f => Core.sumMoney(prevAvail.map(f));
     const prevIncome = pS(x => x.income), prevExpense = pS(x => x.expense), prevSaved = prevIncome - prevExpense;
     const prev = { income: prevIncome, expense: prevExpense, saved: prevSaved, retention: prevIncome > 0 ? (prevSaved / prevIncome) * 100 : 0, has: prevAvail.length > 0, cats: anPrevCats(prevKeys) };
     // Meilleur / pire mois
@@ -3240,4 +3243,5 @@
     const btn=document.createElement('button');btn.className='action';btn.textContent='Exporter mes données brutes';btn.onclick=()=>{const data={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);data[k]=localStorage.getItem(k);}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='orion-recuperation-brute.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);};
     box.append(h,text,btn);view.append(box);
   }
-})();
+}
+if(navigator.locks?.request){navigator.locks.request('orion-budget-exclusive',{ifAvailable:true},async lock=>{if(!lock){const v=document.getElementById('view');v.textContent='ORION est déjà ouvert dans une autre fenêtre. Ferme cette fenêtre puis recharge cette page.';return;}startOrion();await new Promise(()=>{});}).catch(()=>{document.getElementById('view').textContent='Verrou indisponible : recharge la page.';});}else{startOrion();}
