@@ -1,0 +1,2 @@
+# Resistance
+Existing suites 97/97; new 6/6 after correction, 4/6 before. Reject unsupported keys and non-string values before journaling. Simulated interrupted recovery retains journal and retries; absent key restored. Mixed legacy raw retained but not merged: historical months may be hidden, unresolved. Large cent subtraction passed one case, not aggregate overflow. No browser, actual concurrency or device tests performed. No deployment.
