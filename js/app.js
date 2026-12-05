@@ -235,7 +235,7 @@
     Core.atomicWrite(localStorage, {
       [KEY_BUDGET]: JSON.stringify(budget), [KEY_EXTRA]: JSON.stringify(extra),
       [KEY_GOALS]: JSON.stringify(goals), [KEY_BACKUPS]: JSON.stringify(backups)
-    });
+    }, lastDisk);
     dirty = false; lastCommitted = stateCopy(); lastDisk=diskState();
     Bus.emit('budget:dataChanged', { source: 'commit' });
   }
