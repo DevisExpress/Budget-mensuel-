@@ -9,14 +9,14 @@ const known=Number.isFinite(opening),base=known?money(opening):0;flows.sort((a,b
 const health=total.tin>0&&total.tex>0?{score:Math.max(0,Math.min(100,Math.round(100*(1-total.tex/total.tin)))),reason:'Part des revenus prévus non engagée en dépenses, hors épargne et patrimoine. Indicateur de marge uniquement.'}:null;
 return {health,predict,protect:predict.filter(p=>p.minimum!==null&&p.minimum<0),optimize:[...categories].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([category,v])=>({category,amount:euro(v)})),rendezvous:annual,unknown,count,known,scenario};}
 function advanced(input){
-const r=analyze(input), current=input.months[input.today.slice(0,7)]||{}, t=C.totals(current), start=date(input.today), base=Number.isFinite(input.opening)?money(input.opening):null;
+const r=analyze(input), current=input.months[input.today.slice(0,7)]||{}, t=C.totals(current), start=date(input.today), base=Number.isFinite(input.opening)?money(input.opening)-money(input.scenario||0):null;
 const flows=Array.from({length:366},()=>({out:0,inc:0}));let missingOut=0;
 function add(amount,d){const dt=date(d);if(dt===null||(amount>0&&dt<start)){if(amount<0)missingOut-=amount;return}const day=Math.max(0,Math.round((dt-start)/86400000));if(day<=365)flows[day][amount<0?'out':'inc']+=amount;}
 for(const m of Object.values(input.months)){for(const kind of ['income','expenses'])for(const x of m[kind]||[])if(x.paid!==true)add(money(x.amount)*(kind==='income'?1:-1),x.dueDate);const s=m.savings;if(s?.fromAccount&&s.paid!==true&&money(s.amount)>0)add(-money(s.amount),s.date);}
 let b=base,low=base,first=null;const series=[];if(base!==null){for(let day=0;day<=365;day++){b+=flows[day].out;low=Math.min(low,b);if(first===null&&b<0)first={day,date:new Date(start+day*86400000).toISOString().slice(0,10),shortfall:euro(-b)};b+=flows[day].inc;series.push({day,balance:euro(b),minimum:euro(low)});}}
 const clamp=x=>Math.max(0,Math.min(100,Math.round(x))),parts=[];
 if(t.tin>0&&t.tex>0)parts.push({name:'Marge prévue',score:clamp((t.tin-t.tex-t.projectedSaving)/t.tin*100/0.2),weight:40});
-if(base!==null&&r.count>0)parts.push({name:'Liquidité à 30 jours',score:clamp((r.predict[1].minimum>=0?100:0)),weight:35});
+if(base!==null&&flows.slice(0,31).some(f=>f.out!==0||f.inc!==0))parts.push({name:'Liquidité à 30 jours',score:clamp((r.predict[1].minimum>=0?100:0)),weight:35});
 const history=Object.entries(input.history||{}).filter(([k,m])=>k<input.today.slice(0,7)&&m.income?.length&&m.expenses?.length&&[...m.income,...m.expenses].every(x=>x.paid===true)).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,3);
 if(history.length>=2){const good=history.filter(([,m])=>{const z=C.totals(m);return z.pin>=z.pex+z.outSaving}).length;parts.push({name:'Équilibre des mois soldés',score:clamp(100*good/history.length),weight:25});}
 const weight=parts.reduce((s,p)=>s+p.weight,0),score=parts.length>=2&&missingOut===0?clamp(parts.reduce((s,p)=>s+p.score*p.weight,0)/weight):null;
