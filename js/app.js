@@ -321,17 +321,18 @@
 
   // Projection en lecture seule (sans persister) pour la planification sur plusieurs mois.
   function projectMonth(k) {
-    if (budget.monthlyData[k]) { generateTemplates(k); return budget.monthlyData[k]; }
-    const fake = { income: [], expenses: [] };
+    const fake = budget.monthlyData[k] ? clone(budget.monthlyData[k]) : { income: [], expenses: [] };
+    fake.income=fake.income||[]; fake.expenses=fake.expenses||[];
     (budget.recurringTemplates || []).forEach(t => {
       const occ = occurrenceIndex(t, k);
       if (occ == null) return;
       const list = t.kind === 'income' ? fake.income : fake.expenses;
+      if(list.some(r=>r.templateId===t.id))return;
       const ov = (t.overrides && t.overrides[k]) || null;
       const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
       list.push({ name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: `${k}-${p2(day)}`, templateId: t.id, projected: true });
     });
-    desiredCalendarExpensesForMonth(k).forEach(x => fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true }));
+    desiredCalendarExpensesForMonth(k).forEach(x => {if(!fake.expenses.some(r=>r.sourceEventId===x.sourceEventId&&r.sourceOccurrenceDate===x.sourceOccurrenceDate))fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true });});
     return fake;
   }
 
@@ -377,8 +378,9 @@
     if (!b.birthDate) return null;
     const d = new Date(b.birthDate + 'T12:00:00');
     const t = new Date(); t.setHours(0, 0, 0, 0);
-    let next = new Date(t.getFullYear(), d.getMonth(), d.getDate());
-    if (next < t) next = new Date(t.getFullYear() + 1, d.getMonth(), d.getDate());
+    const occurrence=y=>new Date(birthdayOccurrenceForYear(b,y)+'T00:00:00');
+    let next=occurrence(t.getFullYear());
+    if(next<t)next=occurrence(t.getFullYear()+1);
     const age = next.getFullYear() - d.getFullYear();
     return { date: iso(next.getFullYear(), next.getMonth(), next.getDate()), days: Math.ceil((next - t) / 86400000), age };
   }
@@ -478,7 +480,7 @@
       .map(t => {
         const sk = (t.startDate || '').slice(0, 7);
         const elapsed = Math.max(0, monthsBetween(sk, atKey));
-        const paid = Math.min(num(t.installments), elapsed + 1);
+        const paid = Math.min(num(t.installments), Object.entries(budget.monthlyData||{}).filter(([k,m])=>k<=atKey&&(m.expenses||[]).some(r=>r.templateId===t.id&&r.paid===true)).length);
         return { ...t, paidCount: paid, remainingCount: Math.max(0, num(t.installments) - paid), remainingAmount: Math.max(0, num(t.installments) - paid) * num(t.amount), currentIndex: elapsed };
       })
       .filter(x => x.remainingCount >= 0 && x.paidCount <= num(x.installments));
@@ -506,14 +508,14 @@
      ------------------------------------------------------------------- */
   function projectRange(days) {
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const end = new Date(start.getTime() + days * 86400000);
+    const end = new Date(start); end.setDate(end.getDate()+days);
     const items = [];
     let cursorKey = `${start.getFullYear()}-${p2(start.getMonth() + 1)}`;
     const endKey = `${end.getFullYear()}-${p2(end.getMonth() + 1)}`;
     let guard = 0;
     while (cursorKey <= endKey && guard < 26) {
       const mo = cursorKey === key() ? monthObj(cursorKey) : projectMonth(cursorKey);
-      (mo.expenses || []).forEach(r => { if (r.dueDate && new Date(r.dueDate) >= start && new Date(r.dueDate) <= end) items.push(r.autoEventExpense ? { ...r, isBirthday: r.sourceType === 'birthday', isEvent: r.sourceType === 'event' } : r); });
+      (mo.expenses || []).forEach(r => { if (r.dueDate && new Date(r.dueDate+'T00:00:00') >= start && new Date(r.dueDate+'T00:00:00') <= end) items.push(r.autoEventExpense ? { ...r, isBirthday: r.sourceType === 'birthday', isEvent: r.sourceType === 'event' } : r); });
       cursorKey = monthKeyAdd(cursorKey, 1);
       guard++;
     }
@@ -1030,7 +1032,7 @@
     let title = 'Détail', body = '';
     if (kind === 'solde') {
       title = 'Solde du mois';
-      body = `<section class="card">${line('Solde au début du mois',eur(t.opening))}${line('Revenus reçus', eur(t.pin))}${line('Dépenses réglées', '- ' + eur(t.pex), 'neg')}${line('Épargne sortie du compte','- '+eur(t.outSaving),'neg')}${line('= Solde du mois', eur(t.current))}</section><div class="insight">Estimation à partir du solde de départ et des opérations saisies. Vérifie ces informations avec ton relevé. <button class="ghost" data-opening-balance>Régler le solde de départ</button></div>`;
+      body = `<section class="card">${line('Solde au début du mois',eur(t.opening))}${line('Revenus reçus', eur(t.pin))}${line('Dépenses réglées', '- ' + eur(t.pex), 'neg')}${line('Épargne prévue hors du compte','- '+eur(t.projectedSaving),'neg')}${line('= Solde du mois', eur(t.current))}</section><div class="insight">Estimation à partir du solde de départ et des opérations saisies. Vérifie ces informations avec ton relevé. <button class="ghost" data-opening-balance>Régler le solde de départ</button></div>`;
     } else if (kind === 'engage') {
       title = 'Argent déjà engagé';
       const items = (mo.expenses || []).filter(r => !r.paid).slice().sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
@@ -1945,7 +1947,7 @@
     const rows = [];
     for (let m = 0; m < 12; m++) { const k = `${y}-${p2(m + 1)}`; const st = svStatus(k); rows.push({ key: k, month: m, ...st, meta: SV_META[st.status] }); }
     const evaluable = rows.filter(r => r.planned > 0 && ['respected', 'exceeded', 'partial', 'missed'].includes(r.status));
-    const respected = rows.filter(r => ['respected', 'exceeded'].includes(r.status)).length;
+    const respected = evaluable.filter(r => ['respected', 'exceeded'].includes(r.status)).length;
     const partial = rows.filter(r => r.status === 'partial').length;
     const missed = rows.filter(r => r.status === 'missed').length;
     const regularity = evaluable.length ? Math.round((respected / evaluable.length) * 100) : 0;
