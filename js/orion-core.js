@@ -137,6 +137,7 @@
     restoreValues(storage,j.before);storage.removeItem(JOURNAL);
   }
   function atomicWrite(storage, values) {
+    if(storage.getItem(JOURNAL)!==null)throw Error('Récupération du journal requise avant enregistrement.');
     const changed=Object.fromEntries(Object.entries(values).filter(([k,v])=>storage.getItem(k)!==v));
     if(!Object.keys(changed).length)return;
     const before=Object.fromEntries(Object.keys(changed).map(k=>[k,storage.getItem(k)]));
