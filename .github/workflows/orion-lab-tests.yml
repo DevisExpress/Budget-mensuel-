@@ -8,7 +8,7 @@ permissions:
 jobs:
   tests:
     if: github.ref == 'refs/heads/orion-next'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -18,6 +18,8 @@ jobs:
       - run: |
           for f in tests/*.cjs; do node "$f" || exit 1; done
       - run: npm install --ignore-scripts
+        working-directory: lab
+      - run: npm audit --audit-level=high
         working-directory: lab
       - run: npx playwright install --with-deps chromium webkit
         working-directory: lab
