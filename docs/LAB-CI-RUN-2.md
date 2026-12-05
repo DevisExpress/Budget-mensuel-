@@ -1,0 +1,3 @@
+# ORION LAB — CI run 2
+
+Run 47542164765, commit fa017bf: Node suites passed, npm audit gate passed, Chromium/WebKit installed. Playwright: 9 passed, 3 failed (42.7s). PC 4/4, Android 3/4, iPhone emulation 2/4. Import probes on mobile were intercepted by fixed navigation; move probe above navigation, keep actual click and dialog assertions. WebKit offline reload raised internal error; cause not established. Next run verifies cached assets and offline navigation via goto instead of reload; this is a diagnostic change, not proof that reload works. Physical devices and offline reload on WebKit remain unvalidated. No deployment, no production data, no main writes. Budget cap unchanged; retry limited to existing 15-minute workflow.
