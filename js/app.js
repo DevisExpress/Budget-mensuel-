@@ -195,6 +195,7 @@
   let year = Number.isInteger(budget.currentYear) ? budget.currentYear : new Date().getFullYear();
   let month = Number.isInteger(budget.currentMonth) ? budget.currentMonth : new Date().getMonth();
   let page = 'home';
+  const scrollPositions=new Map();
   let lastRenderedPage = null; // used by render() to reset scroll only on real page changes
   let txFilter = 'all';
   let txView = 'due';       // 'due' | 'paid' — grands onglets Dépenses
@@ -814,6 +815,8 @@
   function updateBadge() { const c = upcomingExpenses().filter(r => { const d = daysUntilDate(r.dueDate); return d != null && d >= 0 && d <= 7; }).length; $('#bellBadge').hidden = !c; $('#bellBadge').textContent = c; }
 
   function render() {
+    const scrollKey=page+'|'+key();
+    if(lastRenderedPage!==null)scrollPositions.set(lastRenderedPage,window.scrollY);
     monthObj();
     navActive();
     $('#app').classList.toggle('strategy-wide', page === 'strategy');
@@ -828,9 +831,9 @@
     // Navigating to a different screen must start at the top: without this, a scroll position
     // inherited from a longer previous page can land mid-content under the sticky header,
     // making the new screen's top elements unreachable/unclickable until the user scrolls.
-    if (page !== lastRenderedPage) {
-      window.scrollTo(0, 0);
-      lastRenderedPage = page;
+    if (scrollKey !== lastRenderedPage) {
+      window.scrollTo(0,scrollPositions.get(scrollKey)||0);
+      lastRenderedPage=scrollKey;
     }
     $('#view').classList.remove('fade-in'); void $('#view').offsetWidth; $('#view').classList.add('fade-in');
   }
