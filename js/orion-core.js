@@ -121,7 +121,8 @@
     for(const r of m.expenses||[]) {tex+=cents(r.amount);if(r.paid===true)pex+=cents(r.amount);}
     const opening=cents(m.meta?.openingBalance),sav=cents(m.savings?.amount);
     const outSaving=m.savings?.paid && m.savings?.fromAccount ? sav : 0;
-    return {tin:tin/100,tex:tex/100,pin:pin/100,pex:pex/100,sav:sav/100,opening:opening/100,outSaving:outSaving/100,current:(opening+pin-pex-outSaving)/100,final:(opening+tin-tex-outSaving)/100,future:(tex-pex)/100,remaining:(opening+tin-tex-outSaving)/100,pct:tin?Math.round(tex/tin*100):0,paidPct:tex?Math.round(pex/tex*100):0};
+    const projectedSaving=m.savings?.fromAccount ? sav : 0;
+    return {tin:tin/100,tex:tex/100,pin:pin/100,pex:pex/100,sav:sav/100,opening:opening/100,outSaving:outSaving/100,projectedSaving:projectedSaving/100,current:(opening+pin-pex-outSaving)/100,final:(opening+tin-tex-projectedSaving)/100,future:(tex-pex)/100,remaining:(opening+tin-tex-projectedSaving)/100,pct:tin?Math.round(tex/tin*100):0,paidPct:tex?Math.round(pex/tex*100):0};
   }
   function restoreValues(storage, values) {
     for(const [k,v] of Object.entries(values)) {
