@@ -1,0 +1,2 @@
+# Contrôles complémentaires
+103/103 assertions précédentes et 8/8 nouvelles après correction (5/8 avant). Import des mois absents uniquement, priorité au format moderne puis years puis months; collisions conservées dans les champs historiques, non fusionnées. Contrôle optimiste supplémentaire au niveau atomicWrite, pas de verrou inter-onglets atomique. Sommes mensuelles contrôlées en centimes, autres agrégats non exhaustivement contrôlés. Fixture et protocole isolé préparés, aucun navigateur réel testé. Aucun déploiement.
