@@ -1,0 +1,2 @@
+# Phase 3 — itération 2
+29 assertions financières et stockage simulé réussies; 7 classifications de gestes réussies; syntaxe JS vérifiée. Appui long et swipe transaction ouvrent le formulaire existant (suppression avec confirmation), position de scroll en mémoire par écran et mois, retour navigateur ferme une feuille, adaptations petits écrans et paysage. Pas de test DOM réel, de navigateur ou appareil; retour entre onglets et retour système PWA à valider, conflits de gestes et historique à tester. Aucun déploiement. Aucun changement de clés ou moteur financier.
