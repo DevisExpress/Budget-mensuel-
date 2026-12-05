@@ -333,7 +333,7 @@
       const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
       list.push({ name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: `${k}-${p2(day)}`, templateId: t.id, projected: true });
     });
-    desiredCalendarExpensesForMonth(k).forEach(x => {if(!fake.expenses.some(r=>r.sourceEventId===x.sourceEventId&&r.sourceOccurrenceDate===x.sourceOccurrenceDate))fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true });});
+    desiredCalendarExpensesForMonth(k).forEach(x => {if(!fake.expenses.some(r=>r.sourceType===x.sourceType&&r.sourceEventId===x.sourceEventId&&r.sourceOccurrenceDate===x.sourceOccurrenceDate))fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true });});
     return fake;
   }
 
@@ -3222,7 +3222,7 @@
     for(let d=new Date(start.getFullYear(),start.getMonth(),1);d<=end;d=new Date(d.getFullYear(),d.getMonth()+1,1)){
       const k=`${d.getFullYear()}-${p2(d.getMonth()+1)}`,m=clone(budget.monthlyData[k]||{income:[],expenses:[]});
       (budget.recurringTemplates||[]).filter(t=>t.kind==='expense'&&occurrenceIndex(t,k)!=null).forEach(t=>{if(m.expenses.some(r=>r.templateId===t.id))return;const ov=t.overrides?.[k];m.expenses.push({name:ov?.name||t.name,templateId:t.id,paid:false,dueDate:k+'-'+p2(Math.min(num(ov?.dueDay??t.dueDay)||1,lastDayOfMonth(d.getFullYear(),d.getMonth())))});});
-      desiredCalendarExpensesForMonth(k).forEach(r=>{if(!m.expenses.some(x=>x.sourceEventId===r.sourceEventId&&x.sourceOccurrenceDate===r.sourceOccurrenceDate))m.expenses.push(r);});
+      desiredCalendarExpensesForMonth(k).forEach(r=>{if(!m.expenses.some(x=>x.sourceType===r.sourceType&&x.sourceEventId===r.sourceEventId&&x.sourceOccurrenceDate===r.sourceOccurrenceDate))m.expenses.push(r);});
       m.expenses.filter(r=>!r.paid&&r.dueDate>=today()&&r.dueDate<=iso(end.getFullYear(),end.getMonth(),end.getDate())).forEach((r,i)=>items.push({id:(r.id||r.templateId||r.sourceEventId||r.name)+'|'+r.dueDate+'|'+i,date:r.dueDate}));
     }
     return {enabled:!!settings.enabled,leadDays:settings.leadDays,items};
