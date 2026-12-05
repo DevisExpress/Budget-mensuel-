@@ -38,7 +38,7 @@
   function lastDayOfMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
   function monthKeyAdd(key, n) { const [y, m] = key.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}`; }
   function monthsBetween(a, b) { const A = a.slice(0, 7).split('-').map(Number), B = b.slice(0, 7).split('-').map(Number); return (B[0] - A[0]) * 12 + (B[1] - A[1]); }
-  function daysUntilDate(s) { if (!s) return null; const a = new Date(); a.setHours(0,0,0,0); const b = new Date(s + 'T00:00:00'); return Math.ceil((b - a) / 86400000); }
+  function daysUntilDate(s) { if (!s) return null; const a = new Date(); a.setHours(0,0,0,0); const b = new Date(s + 'T00:00:00'); return Math.round((Date.UTC(b.getFullYear(),b.getMonth(),b.getDate())-Date.UTC(a.getFullYear(),a.getMonth(),a.getDate()))/86400000); }
   function dateLabel(s) { if (!s) return 'Sans date'; const d = new Date(s + 'T12:00:00'); return d.toLocaleDateString('fr-FR', { day:'numeric', month:'short' }); }
   function dateLabelLong(s) { if (!s) return '—'; const d = new Date(s + 'T12:00:00'); return d.toLocaleDateString('fr-FR', { day:'numeric', month:'long', year:'numeric' }); }
   const brandOf = (name, cat) => (window.ORION_BRANDS ? window.ORION_BRANDS.identify(name, cat) : { mark:'•', cls:'brand-generic', matched:false, suggestedCat: cat || 'autres' });
@@ -295,7 +295,7 @@
       const list = t.kind === 'income' ? mo.income : mo.expenses;
       if (list.some(r => r.templateId === t.id)) return;
       const ov = (t.overrides && t.overrides[k]) || null;
-      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
       const nr = {
         name: ov?.name || t.name,
         amount: num(ov ? ov.amount : t.amount),
@@ -329,7 +329,7 @@
       const list = t.kind === 'income' ? fake.income : fake.expenses;
       if(list.some(r=>r.templateId===t.id))return;
       const ov = (t.overrides && t.overrides[k]) || null;
-      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
       list.push({ name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: `${k}-${p2(day)}`, templateId: t.id, projected: true });
     });
     desiredCalendarExpensesForMonth(k).forEach(x => {if(!fake.expenses.some(r=>r.sourceEventId===x.sourceEventId&&r.sourceOccurrenceDate===x.sourceOccurrenceDate))fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true });});
@@ -382,7 +382,7 @@
     let next=occurrence(t.getFullYear());
     if(next<t)next=occurrence(t.getFullYear()+1);
     const age = next.getFullYear() - d.getFullYear();
-    return { date: iso(next.getFullYear(), next.getMonth(), next.getDate()), days: Math.ceil((next - t) / 86400000), age };
+    return { date: iso(next.getFullYear(), next.getMonth(), next.getDate()), days: Math.round((Date.UTC(next.getFullYear(),next.getMonth(),next.getDate())-Date.UTC(t.getFullYear(),t.getMonth(),t.getDate()))/86400000), age };
   }
 
   // Dépenses liées aux anniversaires / événements : une seule source métier,
@@ -514,7 +514,7 @@
     const endKey = `${end.getFullYear()}-${p2(end.getMonth() + 1)}`;
     let guard = 0;
     while (cursorKey <= endKey && guard < 26) {
-      const mo = cursorKey === key() ? monthObj(cursorKey) : projectMonth(cursorKey);
+      const mo = projectMonth(cursorKey);
       (mo.expenses || []).forEach(r => { if (r.dueDate && new Date(r.dueDate+'T00:00:00') >= start && new Date(r.dueDate+'T00:00:00') <= end) items.push(r.autoEventExpense ? { ...r, isBirthday: r.sourceType === 'birthday', isEvent: r.sourceType === 'event' } : r); });
       cursorKey = monthKeyAdd(cursorKey, 1);
       guard++;
