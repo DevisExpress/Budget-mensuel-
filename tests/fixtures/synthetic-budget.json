@@ -1,0 +1,29 @@
+{
+  "budget": {
+    "currentYear": 2026,
+    "currentMonth": 11,
+    "monthlyData": {
+      "2026-12": {
+        "income": [
+          {
+            "id": "fake-income",
+            "name": "Salaire fictif",
+            "amount": 2500,
+            "paid": true
+          }
+        ],
+        "expenses": [
+          {
+            "id": "fake-expense",
+            "name": "Loyer fictif",
+            "amount": 800,
+            "paid": true
+          }
+        ],
+        "meta": {
+          "openingBalance": 100
+        }
+      }
+    }
+  }
+}
