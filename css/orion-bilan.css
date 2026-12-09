@@ -1,0 +1,21 @@
+.orion-bilan-v73 { padding: 14px; min-width: 0; overflow-wrap: anywhere; }
+.orion-bilan-v73 summary { cursor: pointer; font-weight: 700; min-height: 44px; align-content: center; }
+.orion-bilan-v73 p { margin: 6px 0 10px; line-height: 1.45; }
+.orion-bilan-v73 details { border-top: 1px solid #b5c7bc; margin-top: 8px; }
+.orion-bilan-v73 h3 { margin: 12px 0 4px; }
+.orion-bilan-v73 select { min-height: 44px; max-width: 100%; }
+.orion-bilan-v73 .bilan-alert { color: #8f2026; background: #fff2f1; border-radius: 8px; padding: 10px; font-weight: 700; }
+.orion-bilan-v73 ul { padding-inline-start: 20px; }
+.orion-bilan-v73 .bilan-a2 label { display: grid; gap: 4px; min-width: 0; }
+.orion-bilan-v73 .bilan-a2 input:not([type=radio]), .orion-bilan-v73 .bilan-a2 textarea {
+  box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px;
+  color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 8px;
+  font: inherit; font-size: max(16px, 1em);
+}
+.orion-bilan-v73 .bilan-a2 fieldset { min-width: 0; border: 0; padding: 0; margin: 8px 0; }
+.orion-bilan-v73 .bilan-a2 fieldset label { display: inline-flex; align-items: center; min-height: 44px; margin-inline-end: 8px; }
+.orion-bilan-v73 .bilan-a2 button { min-height: 44px; padding: 8px 12px; color: #fff; background: #155b47; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; }
+.orion-bilan-v73 .bilan-a2-inputs, .orion-bilan-v73 .bilan-a2-results { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.orion-bilan-v73 .bilan-a2-results section { border: 1px solid #b5c7bc; border-radius: 8px; padding: 8px; min-width: 0; }
+.orion-bilan-v73 .bilan-a2-results h4 { margin: 0 0 4px; }
+@media(max-width: 440px) { .orion-bilan-v73 .bilan-a2-inputs, .orion-bilan-v73 .bilan-a2-results { grid-template-columns: 1fr; } }

@@ -19,9 +19,9 @@
      ------------------------------------------------------------------- */
   const SCHEMA_VERSION = 6;
   const ML = ['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
-  const CATS = { logement:'Logement', alimentation:'Alimentation', transport:'Transport', loisirs:'Loisirs', sante:'Santé', abonnements:'Abonnements', assurances:'Assurances', credits:'Crédits', enfants:'Enfants', autres:'Autres' };
+  const CATS = Object.assign(Object.create(null), { logement:'Logement', alimentation:'Alimentation', transport:'Transport', loisirs:'Loisirs', sante:'Santé', abonnements:'Abonnements', assurances:'Assurances', credits:'Crédits', enfants:'Enfants', autres:'Autres' });
   const ESSENTIAL_CATS = ['logement','alimentation','sante','assurances','credits','transport'];
-  const COLORS = { logement:'#16a15b', alimentation:'#8b6aa8', transport:'#f39718', loisirs:'#f0b21d', sante:'#64b89f', abonnements:'#2781d8', assurances:'#4e8fe7', credits:'#ea6b2d', enfants:'#ee5d89', autres:'#5f8aa8' };
+  const COLORS = Object.assign(Object.create(null), { logement:'#16a15b', alimentation:'#8b6aa8', transport:'#f39718', loisirs:'#f0b21d', sante:'#64b89f', abonnements:'#2781d8', assurances:'#4e8fe7', credits:'#ea6b2d', enfants:'#ee5d89', autres:'#5f8aa8' });
 
   const $ = s => document.querySelector(s);
   const $$ = s => [...document.querySelectorAll(s)];
@@ -335,10 +335,51 @@
     return fake;
   }
 
+  // Bilan A1: projection detached from the writable V7.3 recurrence engine.
+  function bilanV73() {
+    const now = today(), start = now.slice(0, 7), months = {};
+    const templates = budget.recurringTemplates || [];
+    const byId = new Map(templates.map(t => [t.id, t]));
+    for (let i = 0; i < 14; i++) {
+      const k = monthKeyAdd(start, i), stored = budget.monthlyData[k] || {};
+      const m = { ...stored, income: (stored.income || []).map(r => ({ ...r })), expenses: (stored.expenses || []).map(r => ({ ...r })) };
+      const seen = { income: new Set(m.income.map(r => r.templateId)), expenses: new Set(m.expenses.map(r => r.templateId)) };
+      for (const t of templates) {
+        const kind = t.kind === 'income' ? 'income' : 'expenses';
+        if (occurrenceIndex(t, k) == null || seen[kind].has(t.id)) continue;
+        const ov = t.overrides?.[k], day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+        m[kind].push({name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: k + '-' + p2(day), templateId: t.id, projected: true});
+        seen[kind].add(t.id);
+      }
+      const eventKey = r => JSON.stringify([r.sourceType, r.sourceEventId, r.sourceOccurrenceDate]);
+      const desired = new Map(desiredCalendarExpensesForMonth(k).map(r => [eventKey(r), r]));
+      m.expenses = m.expenses.flatMap(r => {
+        if (!r.autoEventExpense) return [r];
+        const id = eventKey(r), current = desired.get(id);
+        desired.delete(id);
+        return r.paid ? [r] : current ? [{...r, ...current}] : [];
+      });
+      for (const r of desired.values()) m.expenses.push({...r, paid:false});
+      for (const r of m.expenses) {
+        const t = byId.get(r.templateId);
+        if (t && (t.freq === 'everyN' && num(t.interval) === 12 && !num(t.installments))) r.annual = true;
+        if (t?.linkedPocketId && !r.linkedPocketId) r.linkedPocketId = t.linkedPocketId;
+      }
+      months[k] = m;
+    }
+    const current = months[start], opening = current.meta?.openingBalance;
+    const confirmed = current.meta?.balanceConfirmed === true
+      && (typeof opening === 'number' || (typeof opening === 'string' && opening.trim() !== ''))
+      && Number.isFinite(Number(opening));
+    const pockets = extra.pockets || [], protectedPocket = securityPocket();
+    return {today:now, months, opening: confirmed ? Core.totals(current).current : null,
+      history:budget.monthlyData, reserves:pockets.map(p => ({...p, security:p.security || p === protectedPocket}))};
+  }
+
   function totals(m = monthObj()) { return Core.totals(m); }
 
   function catTotals(m = monthObj(), onlyPaid = true) {
-    const o = {};
+    const o = Object.create(null);
     (m.expenses || []).forEach(r => { if (onlyPaid && !r.paid) return; o[r.cat || 'autres'] = (o[r.cat || 'autres'] || 0) + num(r.amount); });
     return o;
   }
@@ -348,10 +389,10 @@
   /* Identité visuelle d'une dépense — ne renvoie JAMAIS de case vide.
      Priorité : 1) emoji personnalisé (ligne, sinon modèle) 2) logo de marque
      reconnu (brands.js) 3) emoji de catégorie 4) fallback générique. */
-  const CAT_EMOJI = {
+  const CAT_EMOJI = Object.assign(Object.create(null), {
     logement: '🏠', alimentation: '🛒', transport: '🚗', loisirs: '🎮', sante: '🩺',
     abonnements: '📺', assurances: '🛡️', credits: '🏦', enfants: '🧸', autres: '✨'
-  };
+  });
   function templateOf(r) { return r && r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null; }
   function identityOf(r) {
     const tpl = templateOf(r);
@@ -822,6 +863,7 @@
       backups: renderBackups
     }[page] || renderHome;
     fn();
+    if (page === 'analysis') window.ORION_BILAN_V73?.mount($('#view .an-page'), bilanV73, CATS);
     updateBadge();
     // Navigating to a different screen must start at the top: without this, a scroll position
     // inherited from a longer previous page can land mid-content under the sticky header,
@@ -848,10 +890,10 @@
     const tpl = r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null;
     return `<div class="row tx-row ${done ? 'done' : ''}">
       <button class="tx-check ${info.cls}" data-toggle="${type}" data-index="${idx}" aria-label="${done ? 'Marquer comme non payé' : 'Marquer comme payé'}">${done ? '✓' : ''}</button>
-      <div class="brandmark ${br.cls}" title="${esc(br.label || CATS[r.cat] || 'Autres')}">${br.mark}</div>
+      <div class="brandmark ${br.cls}" title="${esc(br.label || CATS[r.cat] || 'Autres')}">${esc(br.mark)}</div>
       <div class="row-main clickable" data-edit-tx="${type}" data-index="${idx}">
         <b>${esc(r.name || 'Sans libellé')}</b>
-        <small>${type === 'income' ? 'Revenu' : (CATS[r.cat] || 'Autres')} · ${info.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small>
+        <small>${type === 'income' ? 'Revenu' : esc(CATS[r.cat] || 'Autres')} · ${info.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small>
         ${type === 'expense' ? `<span class="freq-badge">${freqLabel(tpl)}</span>` : ''}
       </div>
       <div class="amt clickable" data-edit-tx="${type}" data-index="${idx}">${type === 'income' ? '+' : '-'}${eur(r.amount)}</div>
@@ -982,7 +1024,7 @@
     const list = notificationExpenses();
     const perm = window.ORION_NATIVE?.isNative?(notificationSettings().enabled?'granted':'default'):('Notification' in window)?Notification.permission:'unsupported';
     openSheet('🔔 Alertes de dépenses', `<div class="insight">${window.ORION_NATIVE?.isNative?'Autorise les rappels locaux pour les échéances à venir. Le téléphone peut retarder ou masquer les alertes selon ses réglages.':'Les alertes web sont vérifiées à l’ouverture et au retour dans Orion. Elles ne sont pas garanties quand l’application est fermée.'}</div>
-      <section class="card list">${list.length ? list.map(x => { const id=identityOf(x.r); return `<div class="row"><div class="brandmark ${id.cls}">${id.mark}</div><div class="row-main"><b>${esc(x.r.name)}</b><small>${x.days===1?'Demain':'Dans '+x.days+' jours'} · ${dateLabel(x.r.dueDate)}</small></div><b>-${eur(x.r.amount)}</b></div>`; }).join('') : '<div class="empty">Aucune dépense à notifier dans les 2 prochains jours.</div>'}</section>
+      <section class="card list">${list.length ? list.map(x => { const id=identityOf(x.r); return `<div class="row"><div class="brandmark ${id.cls}">${esc(id.mark)}</div><div class="row-main"><b>${esc(x.r.name)}</b><small>${x.days===1?'Demain':'Dans '+x.days+' jours'} · ${dateLabel(x.r.dueDate)}</small></div><b>-${eur(x.r.amount)}</b></div>`; }).join('') : '<div class="empty">Aucune dépense à notifier dans les 2 prochains jours.</div>'}</section>
       <button class="action" type="button" data-enable-notifications>${perm==='granted' && notificationSettings().enabled ? '✓ Notifications activées' : 'Activer les notifications'}</button>
       ${notificationSettings().enabled ? '<button class="ghost" type="button" data-test-notifications>Tester maintenant</button><button class="ghost danger" type="button" data-disable-notifications>Désactiver</button>' : ''}`);
   }
@@ -1036,7 +1078,7 @@
       const items = (mo.expenses || []).filter(r => !r.paid).slice().sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
       body = `<section class="card">${line('Compte (solde disponible)', eur(t.current))}${line('Total engagé ce mois', eur(t.tex))}${line('Déjà prélevé', eur(t.pex))}${line('Prélèvements restant à venir', '- ' + eur(t.future), 'neg')}${line('Disponible réel estimé', eur(t.current - t.future), (t.current - t.future) >= 0 ? 'pos' : 'neg')}</section>
         <div class="sec-head" style="margin-top:6px"><h2>Prélèvements restant à venir</h2></div>
-        <section class="card list">${items.length ? items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row clickable" data-edit-tx="expense" data-index="${idx}"><div class="brandmark ${br.cls}">${br.mark}</div><div class="row-main"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b>-${eur(r.amount)}</b></div>`; }).join('') : '<div class="empty">✓ Tout est réglé pour ce mois.</div>'}</section>`;
+        <section class="card list">${items.length ? items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row clickable" data-edit-tx="expense" data-index="${idx}"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b>-${eur(r.amount)}</b></div>`; }).join('') : '<div class="empty">✓ Tout est réglé pour ce mois.</div>'}</section>`;
     } else if (kind === 'projection') {
       title = 'Projection fin de mois';
       body = `<section class="card">${line('Solde de départ',eur(t.opening))}${line('Revenus reçus et attendus', eur(t.tin))}${line('Dépenses prévues et réglées', '- ' + eur(t.tex), 'neg')}${line('Épargne sortie du compte','- '+eur(t.outSaving),'neg')}${line('= Projection', eur(t.final))}</section><div class="insight">Estimation si les revenus attendus sont reçus et les dépenses prévues sont réglées. Les opérations non saisies ne sont pas incluses. Revenus encore à recevoir : ${eur(t.tin - t.pin)}.</div>`;
@@ -1051,7 +1093,7 @@
     const mo = monthObj();
     const items = (mo.expenses || []).filter(r => !r.paid).slice().sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
     if (!items.length) { toast('✓ Tout est réglé pour ce mois'); return; }
-    const body = `<section class="card list">${items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row"><button class="tx-check ${di.cls}" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"></button><div class="brandmark ${br.cls}">${br.mark}</div><div class="row-main clickable" data-edit-tx="expense" data-index="${idx}"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b class="amt">-${eur(r.amount)}</b></div>`; }).join('')}</section>`;
+    const body = `<section class="card list">${items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row"><button class="tx-check ${di.cls}" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"></button><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main clickable" data-edit-tx="expense" data-index="${idx}"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b class="amt">-${eur(r.amount)}</b></div>`; }).join('')}</section>`;
     openSheet('À payer ce mois', body);
   }
 
@@ -1092,12 +1134,12 @@
       const color = homeEventColor(ev.days, personal);
       const when = homeWhenLabel(ev.days, personal);
       const br = personal ? { mark: ev.emoji || (ev.kind === 'birthday' ? '🎂' : '🎉'), cls: 'brand-generic' } : identityOf(ev.ref || { name:ev.name, cat:ev.cat });
-      const sub = personal ? `${dateLabel(ev.date)}${ev.amount > 0 ? ' · Budget prévu : ' + eur(ev.amount) : ''}` : `${dateLabel(ev.date)} · ${CATS[ev.cat] || 'Autres'}`;
+      const sub = personal ? `${dateLabel(ev.date)}${ev.amount > 0 ? ' · Budget prévu : ' + eur(ev.amount) : ''}` : `${dateLabel(ev.date)} · ${esc(CATS[ev.cat] || 'Autres')}`;
       const attr = ev.kind === 'birthday' ? `data-edit-birthday="${ev.i}"` : ev.kind === 'event' ? `data-edit-event="${ev.i}"` : `data-edit-tx="expense" data-index="${ev.idx}"`;
       const amt = personal ? `<span class="tl-amt when-pink">${ev.amount > 0 ? eur(ev.amount) : ''}</span>` : `<span class="tl-amt">-${eur(ev.amount)}</span>`;
       return `<div class="tl-row clickable" ${attr}>
         <div class="home-tl-dotcol"><span class="home-tl-dot dot-${color}"></span></div>
-        <div class="brandmark tl-logo ${br.cls}">${br.mark}</div>
+        <div class="brandmark tl-logo ${br.cls}">${esc(br.mark)}</div>
         <div class="tl-main"><div class="tl-when when-${color}">${when}</div><b>${esc(ev.name)}</b><small>${sub}</small></div>
         ${amt}<span class="tl-chev">›</span>
       </div>`;
@@ -1221,10 +1263,10 @@
     const dotColor = ip ? 'blue' : color;
     return `<div class="exp-row" data-swipe="${idx}">
       <button class="exp-dotcol" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"><span class="exp-ring dot-${dotColor}"></span></button>
-      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${id.mark}</button>
+      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${esc(id.mark)}</button>
       <div class="exp-main clickable" data-edit-tx="expense" data-index="${idx}">
         <b>${esc(r.name || 'Sans libellé')}</b>
-        <small>${CATS[r.cat] || 'Autres'} · ${freqLabel(tpl)}</small>
+        <small>${esc(CATS[r.cat] || 'Autres')} · ${freqLabel(tpl)}</small>
         <div class="exp-tags"><span class="exp-badge b-${dotColor}">${info.label}</span><span class="exp-date">${r.dueDate ? dateLabel(r.dueDate) : 'Sans date'}</span>${r.reportedFrom ? '<span class="exp-badge b-orange">Reportée</span>' : ''}</div>
         ${instLine}
       </div>
@@ -1237,10 +1279,10 @@
   function expPaidRow(r, idx) {
     const id = identityOf(r), tpl = templateOf(r);
     return `<div class="exp-row paid" data-swipe="${idx}">
-      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${id.mark}</button>
+      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${esc(id.mark)}</button>
       <div class="exp-main clickable" data-edit-tx="expense" data-index="${idx}">
         <b>${esc(r.name || 'Sans libellé')}</b>
-        <small>${CATS[r.cat] || 'Autres'} · ${freqLabel(tpl)}</small>
+        <small>${esc(CATS[r.cat] || 'Autres')} · ${freqLabel(tpl)}</small>
         <small class="exp-date">${r.paidDate ? 'Payée ' + dateLabel(r.paidDate) : (r.dueDate ? dateLabel(r.dueDate) : '')}</small>
       </div>
       <div class="exp-right"><b class="exp-amt">-${eur(r.amount)}</b><span class="exp-paidlbl">Payée</span></div>
@@ -1319,6 +1361,7 @@
   }
 
   function setExpenseEmoji(type, idx, emoji) {
+    emoji = Core.validateIcon(emoji);
     const list = monthObj()[type === 'income' ? 'income' : 'expenses'];
     const r = list[+idx]; if (!r) return;
     const tpl = templateOf(r);
@@ -1336,13 +1379,15 @@
     const preview = identityOf(r);
     const EMO = ['🍽️','🛒','🏠','⚡','💧','📱','🌐','🚗','🚆','❤️','🩺','🏦','🎒','🧸','🛡️','🎮','✈️','🎁','☕','💇','🥋','🍿','🐶','💊','🧾','✨'];
     openSheet('Identité visuelle', `
-      <div class="idp-cur"><div class="brandmark ${preview.cls}" style="width:54px;height:54px;font-size:24px;border-radius:15px">${preview.mark}</div>
-        <div><b>${esc(r.name || 'Sans libellé')}</b><small>${br.matched ? 'Logo reconnu : ' + esc(br.label) : 'Catégorie : ' + (CATS[r.cat] || 'Autres')}</small></div></div>
+      <div class="idp-cur"><div class="brandmark ${preview.cls}" style="width:54px;height:54px;font-size:24px;border-radius:15px">${esc(preview.mark)}</div>
+        <div><b>${esc(r.name || 'Sans libellé')}</b><small>${br.matched ? 'Logo reconnu : ' + esc(br.label) : 'Catégorie : ' + esc(CATS[r.cat] || 'Autres')}</small></div></div>
       ${cur ? `<button class="ghost" type="button" data-emoji-set="__auto__" data-etype="${type}" data-eidx="${idx}">↺ Revenir à l’automatique</button>` : ''}
       <div class="group-title">Choisir un emoji</div>
       <div class="idp-grid">${EMO.map(e => `<button type="button" class="idp-emo ${e === cur ? 'sel' : ''}" data-emoji-set="${e}" data-etype="${type}" data-eidx="${idx}">${e}</button>`).join('')}</div>
       <form class="form" id="emojiFreeForm"><input type="hidden" name="etype" value="${type}"><input type="hidden" name="eidx" value="${idx}"><label>Saisir un emoji personnalisé<input name="emoji" maxlength="4" value="${esc(cur)}" placeholder="Ex : 🍝"></label><button class="action">Enregistrer</button></form>
     `);
+    const badge = $('#sheetBody .idp-cur .brandmark');
+    if (badge) badge.textContent = preview.mark;
   }
   function reportSheet(idx) {
     const r = monthObj().expenses[+idx]; if (!r) return;
@@ -1417,14 +1462,14 @@
     else if (ev.kind === 'birthday') { badge = `Anniversaire${ev.age ? ' · ' + ev.age + ' ans' : ''}`; bcls = 'pink'; }
     else { badge = 'Événement'; bcls = 'pink'; }
     const tpl = ev.ref ? templateOf(ev.ref) : null;
-    const sub = ev.kind === 'expense' ? `${CATS[ev.cat] || 'Autres'} · ${freqLabel(tpl)}` : ev.kind === 'income' ? 'Revenu' : (ev.note ? esc(ev.note) : 'Événement personnel');
+    const sub = ev.kind === 'expense' ? `${esc(CATS[ev.cat] || 'Autres')} · ${freqLabel(tpl)}` : ev.kind === 'income' ? 'Revenu' : (ev.note ? esc(ev.note) : 'Événement personnel');
     const attr = ev.kind === 'expense' && ev.idx >= 0 ? `data-edit-tx="expense" data-index="${ev.idx}"`
       : ev.kind === 'income' && ev.idx >= 0 ? `data-edit-tx="income" data-index="${ev.idx}"`
       : ev.bidx != null ? `data-edit-birthday="${ev.bidx}"`
       : ev.eidx != null ? `data-edit-event="${ev.eidx}"` : '';
     return `<div class="pl-row ${ev.paid ? 'paid' : ''} ${attr ? 'clickable' : ''}" ${attr}>
       <div class="pl-railcol"><span class="pl-dot dot-${ev.color}"></span></div>
-      <div class="brandmark pl-logo ${id.cls}">${id.mark}</div>
+      <div class="brandmark pl-logo ${id.cls}">${esc(id.mark)}</div>
       <div class="pl-main"><b>${esc(ev.name || 'Sans libellé')}</b><small>${sub}</small><span class="pl-badge b-${bcls}">${badge}</span></div>
       <div class="pl-amt when-${ev.color}">${ev.sign}${eur(ev.amount)}</div>
       <span class="pl-chev">›</span>
@@ -1475,7 +1520,7 @@
       const pct = Math.round((i.paidCount / num(i.installments)) * 100);
       const nextK = monthKeyAdd(key(), 1); const nx = `${nextK}-${p2(Math.min(num(i.dueDay) || 1, 28))}`;
       const br = brandOf(i.name, i.cat);
-      return `<div class="pl-instcard"><div class="top"><div class="brandmark ${br.cls}">${br.mark}</div><div style="min-width:0"><div class="nm">${esc(i.name)}</div><div class="mo">${eur(i.amount)} / mois</div></div></div>
+      return `<div class="pl-instcard"><div class="top"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div style="min-width:0"><div class="nm">${esc(i.name)}</div><div class="mo">${eur(i.amount)} / mois</div></div></div>
         <div class="pl-instbar"><span style="width:${pct}%"></span></div>
         <div class="pl-instfoot"><span>${i.paidCount} / ${i.installments}</span><span>${pct}%</span></div>
         <div class="pl-instnext">Prochaine : ${i.remainingCount > 0 ? dateLabel(nx) : '— terminé'}</div></div>`;
@@ -1560,7 +1605,7 @@
         <div class="pl-legend"><span><i class="i-green"></i>Revenus</span><span><i class="i-red"></i>Dépenses</span><span><i class="i-blue"></i>Échéanciers</span><span><i class="i-pink"></i>Anniversaires</span></div>
       </section>
       ${upcoming.length ? `<section class="card"><div class="sec-head"><h2>À venir ce mois-ci</h2></div>
-        <div class="pl-up">${upcoming.map(r => { const br = identityOf(r); return `<div class="pl-upcard clickable" data-edit-tx="expense" data-index="${(monthObj().expenses || []).indexOf(r)}"><div class="brandmark ${br.cls}">${br.mark}</div><b>${esc(r.name)}</b><small>${dueInfo(r).label}</small><span class="a">-${eur(r.amount)}</span></div>`; }).join('')}</div></section>` : ''}
+        <div class="pl-up">${upcoming.map(r => { const br = identityOf(r); return `<div class="pl-upcard clickable" data-edit-tx="expense" data-index="${(monthObj().expenses || []).indexOf(r)}"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><b>${esc(r.name)}</b><small>${dueInfo(r).label}</small><span class="a">-${eur(r.amount)}</span></div>`; }).join('')}</div></section>` : ''}
       ${planEchCards()}`;
     }
 
@@ -1622,7 +1667,7 @@
     const incomeReal = S(x => x.income), expenseReal = S(x => x.expense), saved = incomeReal - expenseReal, realizedSav = S(x => x.realizedSav);
     const incomePlan = S(x => x.incomePlan), expensePlan = S(x => x.expensePlan);
     const retention = incomeReal > 0 ? (saved / incomeReal) * 100 : 0;
-    const cats = {}; avail.forEach(x => { for (const c in x.cats) cats[c] = (cats[c] || 0) + x.cats[c]; });
+    const cats = Object.create(null); avail.forEach(x => { for (const c in x.cats) cats[c] = (cats[c] || 0) + x.cats[c]; });
     const averages = { income: incomeReal / n, expense: expenseReal / n, saved: saved / n };
     const fixed = S(x => x.fixed), fixedAvg = fixed / n, fixedRate = incomeReal > 0 ? (fixed / incomeReal) * 100 : 0;
     // Période précédente comparable (même longueur, juste avant)
@@ -1762,9 +1807,9 @@
     const top = catKeys.slice(0, 5); const othersVal = catKeys.slice(5).reduce((s, c) => s + E.cats[c], 0);
     const catMax = Math.max(1, ...top.map(c => E.cats[c]), othersVal);
     const totCat = catKeys.reduce((s, c) => s + E.cats[c], 0) || 1;
-    const catRow = (c, val, color, clickable) => `<div class="an-cat ${clickable ? 'clickable' : ''}" ${clickable ? `data-an-cat="${c}"` : ''}>
+    const catRow = (c, val, color, clickable) => `<div class="an-cat ${clickable ? 'clickable' : ''}" ${clickable ? `data-an-cat="${esc(c)}"` : ''}>
       <span class="dotc" style="background:${color}"></span>
-      <div class="cn"><b>${clickable ? (CATS[c] || c) : 'Autres'}</b><div class="track"><span style="width:${Math.round((val / catMax) * 100)}%;background:${color}"></span></div></div>
+      <div class="cn"><b>${clickable ? esc(CATS[c] || c) : 'Autres'}</b><div class="track"><span style="width:${Math.round((val / catMax) * 100)}%;background:${color}"></span></div></div>
       <div class="cv"><b>${eur(val)}</b><small>${Math.round((val / totCat) * 100)} %</small></div>${clickable ? '<span class="chev">›</span>' : ''}</div>`;
     const donutItems = top.map(c => ({ key:c, label:CATS[c] || c, val:E.cats[c], color:COLORS[c] || '#5f8aa8' }));
     if (othersVal > 0) donutItems.push({ key:'autres_group', label:'Autres', val:othersVal, color:'#c2ccc6' });
@@ -1773,7 +1818,7 @@
     const where = `<section class="card an-where"><div class="sec-head"><div><h2>Où part ton argent ?</h2><small>Répartition des dépenses (${eur(E.expenseReal)})</small></div></div>
       <div class="an-donut-layout">
         <div class="an-donut" style="background:conic-gradient(${donutStops || '#e7eee9 0 100%'})"><div class="an-donut-hole"><b>${eur(E.expenseReal)}</b><small>dépensés</small></div></div>
-        <div class="an-donut-legend">${donutItems.map(x => `<button ${x.key !== 'autres_group' ? `data-an-cat="${x.key}"` : ''}><i style="background:${x.color}"></i><span>${esc(x.label)}</span><b>${Math.round((x.val/totCat)*100)} %</b></button>`).join('')}</div>
+        <div class="an-donut-legend">${donutItems.map(x => `<button ${x.key !== 'autres_group' ? `data-an-cat="${esc(x.key)}"` : ''}><i style="background:${x.color}"></i><span>${esc(x.label)}</span><b>${Math.round((x.val/totCat)*100)} %</b></button>`).join('')}</div>
       </div></section>`;
 
     // Comparaison période précédente
@@ -1797,7 +1842,7 @@
     const changed = anChanges(E).slice(0, 3);
     const insights = anInsights(E).slice(0, 3);
     const changedCard = changed.length ? `<section class="card"><div class="sec-head"><h2>Ce qui a changé</h2></div>
-      ${changed.map(c => `<div class="an-ins ${c.dir}" ${c.cat ? `data-an-cat="${c.cat}"` : ''} ${c.cat ? 'style=cursor:pointer' : ''}><span class="ic">${c.icon}</span><span class="tx">${c.text}</span>${c.cat ? '<span class="chev">›</span>' : ''}</div>`).join('')}</section>` : '';
+      ${changed.map(c => `<div class="an-ins ${c.dir}" ${c.cat ? `data-an-cat="${esc(c.cat)}"` : ''} ${c.cat ? 'style=cursor:pointer' : ''}><span class="ic">${c.icon}</span><span class="tx">${c.text}</span>${c.cat ? '<span class="chev">›</span>' : ''}</div>`).join('')}</section>` : '';
     const insightsCard = insights.length ? `<section class="card"><div class="sec-head"><h2>Budget Orion a détecté</h2></div>
       ${insights.map(c => `<div class="an-ins ${c.dir}"><span class="ic">${c.icon}</span><span class="tx">${c.text}</span></div>`).join('')}</section>` : '';
 
@@ -1851,7 +1896,7 @@
     if (E.prev.has) {
       Object.keys(CATS).forEach(c => {
         const cur = num(E.cats[c]), prv = num(E.prev.cats[c]);
-        if (prv >= 20 && Math.abs(cur - prv) >= 20) { const pct = Math.round(((cur - prv) / prv) * 100); if (Math.abs(pct) >= 12) out.push({ icon: cur > prv ? '📈' : '📉', dir: cur > prv ? 'up' : 'down', cat: c, text: `Tes dépenses ${CATS[c].toLowerCase()} ont ${cur > prv ? 'augmenté' : 'diminué'} de ${Math.abs(pct)} % (${cur > prv ? '+' : ''}${eur(cur - prv)}).` }); }
+        if (prv >= 20 && Math.abs(cur - prv) >= 20) { const pct = Math.round(((cur - prv) / prv) * 100); if (Math.abs(pct) >= 12) out.push({ icon: cur > prv ? '📈' : '📉', dir: cur > prv ? 'up' : 'down', cat: c, text: `Tes dépenses ${esc(CATS[c].toLowerCase())} ont ${cur > prv ? 'augmenté' : 'diminué'} de ${Math.abs(pct)} % (${cur > prv ? '+' : ''}${eur(cur - prv)}).` }); }
       });
       const dS = E.saved - E.prev.saved;
       if (Math.abs(dS) >= 50) out.push({ icon: dS > 0 ? '💙' : '⚠️', dir: dS > 0 ? 'down' : 'up', text: `Tu as conservé ${dS > 0 ? eur(dS) + ' de plus' : eur(-dS) + ' de moins'} que la période précédente.` });
@@ -1886,7 +1931,7 @@
     openSheet(CATS[cat] || cat, `
       <section class="an-sheet-tot"><small style="color:var(--mut)">Total sur la période</small><br><b>${eur(sum)}</b>
         <div class="an-sheet-sub"><span>${eur(perMonth)} / mois</span>${d ? `<span class="${d.cls}">${d.arrow} ${d.pct > 0 ? '+' : ''}${d.pct} % vs préc.</span>` : ''}</div></section>
-      <section class="card" style="margin-top:10px">${names.length ? names.map(n => { const x = byName[n].sample; const id = identityOf(x.r); return `<div class="row clickable" data-an-open-exp="${x.k}" data-an-open-idx="${x.idx}"><div class="brandmark ${id.cls}" style="width:34px;height:34px;flex:0 0 34px">${id.mark}</div><div class="row-main"><b>${esc(n)}</b><small>${CATS[cat] || cat} · ${anMonthLabel(x.k, true)}</small></div><b>${eur(byName[n].sum)}</b></div>`; }).join('') : '<div class="empty">Aucune dépense payée dans cette catégorie sur la période.</div>'}</section>`);
+      <section class="card" style="margin-top:10px">${names.length ? names.map(n => { const x = byName[n].sample; const id = identityOf(x.r); return `<div class="row clickable" data-an-open-exp="${x.k}" data-an-open-idx="${x.idx}"><div class="brandmark ${id.cls}" style="width:34px;height:34px;flex:0 0 34px">${esc(id.mark)}</div><div class="row-main"><b>${esc(n)}</b><small>${esc(CATS[cat] || cat)} · ${anMonthLabel(x.k, true)}</small></div><b>${eur(byName[n].sum)}</b></div>`; }).join('') : '<div class="empty">Aucune dépense payée dans cette catégorie sur la période.</div>'}</section>`);
   }
 
   /* Détail d'un mois (depuis le graphique / cartes marquantes) */
@@ -1902,7 +1947,7 @@
         <div class="an-kpi cons"><small>Conservé</small><b>${eur(saved)}</b></div>
         <div class="an-kpi rate"><small>Taux</small><b>${rate}%</b></div>
       </div>
-      <div class="an-sheet-sub" style="margin:12px 2px">Top catégorie : <b>${topCat ? (CATS[topCat] || topCat) + ' (' + eur(ct[topCat]) + ')' : '—'}</b></div>
+      <div class="an-sheet-sub" style="margin:12px 2px">Top catégorie : <b>${topCat ? esc(CATS[topCat] || topCat) + ' (' + eur(ct[topCat]) + ')' : '—'}</b></div>
       <button class="action" data-an-goto-month="${k}">Voir le détail du mois</button>`);
   }
 
@@ -2709,9 +2754,9 @@
       <input type="hidden" name="type" value="${type}"><input type="hidden" name="idx" value="${idx}">
       <label>Type<select name="kind"><option value="expense" ${type === 'expense' ? 'selected' : idx!==''?'disabled':''}>Dépense</option><option value="income" ${type === 'income' ? 'selected' : idx!==''?'disabled':''}>Revenu</option></select></label>
       <label>Libellé<input name="name" id="txName" required value="${esc(r.name || '')}" autocomplete="off"></label>
-      ${brand.matched ? `<div class="brand-hint"><span class="brandmark ${brand.cls}">${brand.mark}</span> Reconnu : <b>${esc(brand.label)}</b></div>` : ''}
+      ${brand.matched ? `<div class="brand-hint"><span class="brandmark ${brand.cls}">${esc(brand.mark)}</span> Reconnu : <b>${esc(brand.label)}</b></div>` : ''}
       <div class="two"><label>Montant (€)<input type="number" min="0" step="0.01" name="amount" required value="${num(r.amount) || ''}"></label><label>Date prévue<input type="date" name="date" value="${r.dueDate || iso(year,month,Math.min(new Date().getDate(),lastDayOfMonth(year,month)))}"></label></div>
-      <label>Catégorie<select name="cat">${Object.keys(CATS).map(k => `<option value="${k}" ${(r.cat || brand.suggestedCat) === k ? 'selected' : ''}>${CATS[k]}</option>`).join('')}</select></label>
+      <label>Catégorie<select name="cat">${(typeof r.cat === 'string' && r.cat && !Object.hasOwn(CATS,r.cat) ? [r.cat,...Object.keys(CATS)] : Object.keys(CATS)).map(k => `<option value="${esc(k)}" ${(r.cat || brand.suggestedCat) === k ? 'selected' : ''}>${esc(Object.hasOwn(CATS,k)?CATS[k]:k)}</option>`).join('')}</select></label>
       <label>Récurrence<select name="recur">
         <option value="once" ${recur === 'once' ? 'selected' : ''}>Ponctuelle</option>
         <option value="monthly" ${recur === 'monthly' ? 'selected' : ''}>Mensuelle</option>
@@ -3077,7 +3122,7 @@
       $('#whatifStratResult').innerHTML = whatIfStrategyBlock(stratWhatIfDelta, strategyCalc(rate));
     }
     if (e.target.id === 'txSearch') { txQuery = e.target.value; renderTransactions(); return; }
-    if (e.target.id === 'txName') { const brandHint = document.querySelector('.brand-hint'); const b = brandOf(e.target.value, $('#txForm')?.cat?.value); if (brandHint) { if (b.matched) { brandHint.innerHTML = `<span class="brandmark ${b.cls}">${b.mark}</span> Reconnu : <b>${esc(b.label)}</b>`; brandHint.style.display = ''; } else brandHint.style.display = 'none'; } }
+    if (e.target.id === 'txName') { const brandHint = document.querySelector('.brand-hint'); const b = brandOf(e.target.value, $('#txForm')?.cat?.value); if (brandHint) { if (b.matched) { brandHint.innerHTML = `<span class="brandmark ${b.cls}">${esc(b.mark)}</span> Reconnu : <b>${esc(b.label)}</b>`; brandHint.style.display = ''; } else brandHint.style.display = 'none'; } }
   });
 
   document.addEventListener('submit', guard(async e => {
@@ -3089,7 +3134,7 @@
     if (e.target.id === 'txForm') return saveTx(fd);
     if (e.target.id === 'emojiFreeForm') { setExpenseEmoji(fd.get('etype'), fd.get('eidx'), (fd.get('emoji') || '').trim()); return; }
     if (e.target.id === 'reportForm') { reportExpenseTo(fd.get('idx'), fd.get('date')); return; }
-    if (e.target.id === 'eventForm') { const i = fd.get('idx'); const o = { id: (i !== '' && extra.events[+i]?.id) || uid('ev'), name: (fd.get('name') || '').trim(), emoji: (fd.get('emoji') || '🎉').trim() || '🎉', date: fd.get('date'), amount: num(fd.get('amount')), note: (fd.get('note') || '').trim() }; if (i === '') extra.events.push(o); else extra.events[+i] = o; saveExtra(); syncCalendarExpenses(); closeSheet(); render(); toast(o.amount > 0 ? 'Événement enregistré · dépense synchronisée' : 'Événement enregistré'); return; }
+    if (e.target.id === 'eventForm') { const i = fd.get('idx'); const o = { id: (i !== '' && extra.events[+i]?.id) || uid('ev'), name: (fd.get('name') || '').trim(), emoji: Core.validateIcon((fd.get('emoji') || '🎉').trim() || '🎉'), date: fd.get('date'), amount: num(fd.get('amount')), note: (fd.get('note') || '').trim() }; if (i === '') extra.events.push(o); else extra.events[+i] = o; saveExtra(); syncCalendarExpenses(); closeSheet(); render(); toast(o.amount > 0 ? 'Événement enregistré · dépense synchronisée' : 'Événement enregistré'); return; }
     if (e.target.id === 'strategyForm') {
       extra.strategy = {
         capital: Math.max(0, num(fd.get('capital'))),
@@ -3104,13 +3149,13 @@
       };
       stratPreviewRate = null; saveExtra(); closeSheet(); page = 'strategy'; render(); return;
     }
-    if (e.target.id === 'birthdayForm') { const i = fd.get('idx'); const prev = i !== '' ? extra.birthdays[+i] : null; const o = { id: prev?.id || uid('bd'), name: fd.get('name').trim(), emoji: (fd.get('emoji') || '🎂').trim() || '🎂', birthDate: fd.get('birthDate'), budget: num(fd.get('budget')), reminder: num(fd.get('reminder')), note: fd.get('note') }; i === '' ? extra.birthdays.push(o) : extra.birthdays[+i] = o; saveExtra(); syncCalendarExpenses(); closeSheet(); render(); toast(o.budget > 0 ? 'Anniversaire enregistré · dépense synchronisée' : 'Anniversaire enregistré'); return; }
+    if (e.target.id === 'birthdayForm') { const i = fd.get('idx'); const prev = i !== '' ? extra.birthdays[+i] : null; const o = { id: prev?.id || uid('bd'), name: fd.get('name').trim(), emoji: Core.validateIcon((fd.get('emoji') || '🎂').trim() || '🎂'), birthDate: fd.get('birthDate'), budget: num(fd.get('budget')), reminder: num(fd.get('reminder')), note: fd.get('note') }; i === '' ? extra.birthdays.push(o) : extra.birthdays[+i] = o; saveExtra(); syncCalendarExpenses(); closeSheet(); render(); toast(o.budget > 0 ? 'Anniversaire enregistré · dépense synchronisée' : 'Anniversaire enregistré'); return; }
     if (e.target.id === 'goalForm') {
       const id = fd.get('itemId');
       const existing = id ? goals.find(x => x.id === id) : null;
       const linkedPocketId = fd.get('linkedPocketId') || '';
       const o = {
-        id: id || uid('g'), n: fd.get('name').trim(), e: fd.get('emoji') || '🎯',
+        id: id || uid('g'), n: fd.get('name').trim(), e: Core.validateIcon(fd.get('emoji') || '🎯'),
         target: num(fd.get('target')),
         current: linkedPocketId ? (existing ? num(existing.current) : 0) : num(fd.get('current')),
         targetDate: fd.get('targetDate') || '',
@@ -3126,9 +3171,10 @@
     }
     if (e.target.id === 'pocketForm') {
       const id = fd.get('itemId'); const p = extra.pockets.find(x => x.id === id); if (!p) return;
+      const checkedEmoji = Core.validateIcon(fd.get('emoji') || '💶');
       const wantsSecurity = fd.get('security') === 'on';
       if (wantsSecurity) extra.pockets.forEach(x => { x.security = x.id === id; }); else p.security = false;
-      p.name = fd.get('name').trim(); p.emoji = fd.get('emoji') || '💶'; p.balance = num(fd.get('balance')); p.monthlyTarget = num(fd.get('monthlyTarget'));
+      p.name = fd.get('name').trim(); p.emoji = checkedEmoji; p.balance = num(fd.get('balance')); p.monthlyTarget = num(fd.get('monthlyTarget'));
       saveExtra(); closeSheet(); render(); return;
     }
     if (e.target.id === 'transferForm') {
@@ -3159,7 +3205,7 @@
     if (e.target.id === 'importForm') {
       const f=fd.get('file');if(!f||!f.size)throw Error('Choisis un fichier de sauvegarde.');
       if(f.size>20*1024*1024)throw Error('Ce fichier dépasse 20 Mo. Aucune donnée remplacée.');
-      let obj;try{obj=Core.validateBackup(JSON.parse(await f.text()));}catch(error){throw Error(error.message.startsWith('Fichier incompatible')?error.message:'Fichier JSON invalide. Aucune donnée remplacée.');}
+      let obj;try{obj=Core.validateExternalBackup(JSON.parse(await f.text()));}catch(error){throw Error(error.message.startsWith('Fichier incompatible')?error.message:'Fichier JSON invalide. Aucune donnée remplacée.');}
       const summary=obj.budget?`${Object.keys(Core.normalizeBudget(obj.budget).monthlyData).length} mois`:'données complémentaires';
       if(!confirm(`Importer ${summary} ? Une sauvegarde de l’état actuel sera conservée. Les données présentes dans le fichier remplaceront les rubriques correspondantes.`))return;
       applyImport(obj);closeSheet();render();afterCommit(()=>alert('Import terminé. Historique de sauvegardes conservé.'));return;

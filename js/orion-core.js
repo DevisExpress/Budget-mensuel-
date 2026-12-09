@@ -18,6 +18,35 @@
       if (!Number.isFinite(+d) || d.getDate() !== +x.slice(8) || d.getMonth() + 1 !== +x.slice(5, 7)) invalid(path);
     }
   }
+  function validateIcon(value, path = 'icône') {
+    if (typeof value !== 'string' || value.length > 32 || /[<>"&\u0000-\u001f\u007f-\u009f]/.test(value)) invalid(path);
+    return value;
+  }
+  function validateExternalBackup(obj) {
+    const clean = validateBackup(obj);
+    function category(value, required = false) {
+      if (!required && (value == null || value === '')) return;
+      if (typeof value !== 'string' || value.length > 150 ||
+          !/^[\p{L}\p{M}\p{N}_:.-]+(?:(?: | \/ )[\p{L}\p{M}\p{N}_:.-]+)*$/u.test(value) ||
+          Object.hasOwn(Object.prototype, value) || value === 'prototype') invalid('référence de catégorie');
+    }
+    function walk(value, scope) {
+      if (!value || typeof value !== 'object') return;
+      for (const [key, child] of Object.entries(value)) {
+        if (scope === 'budget' && key === 'cat') category(child);
+        if (scope === 'budget' && key === 'categoryBudgets' && record(child)) for (const id of Object.keys(child)) category(id,true);
+        if (['emoji','e','customEmoji'].includes(key) && child != null) validateIcon(child);
+        if (scope === 'extra' && key === 'categories' && Array.isArray(child)) for (const row of child) category(row.id,true);
+        walk(child,scope);
+      }
+    }
+    for (const scope of ['budget','extra','goals']) walk(clean[scope],scope);
+    for (const b of clean.backups || []) for (const [key,data] of Object.entries(b.data)) {
+      const scope = key.includes('goals') ? 'goals' : key.startsWith('orion_plus') ? 'extra' : 'budget';
+      walk(JSON.parse(data),scope);
+    }
+    return clean;
+  }
   function inspect(value, depth = 0) {
     if (depth > 40) invalid('structure trop profonde');
     if (value && typeof value === 'object') {
@@ -155,5 +184,5 @@
     if(Object.values(payload).some(x=>x!==undefined))validateBackup(payload,false);
     const history=storage.getItem('orion_backups_v1');if(history!==null){const parsed=JSON.parse(history);if(!Array.isArray(parsed)||parsed.some(x=>!record(x)||!record(x.data)))invalid('historique de sauvegardes');}
   }
-  root.ORION_CORE={cents,money,totals,validateBackup,normalizeBudget,atomicWrite,recover,checkStored};
+  root.ORION_CORE={cents,money,totals,validateBackup,validateExternalBackup,validateIcon,normalizeBudget,atomicWrite,recover,checkStored};
 })(typeof window!=='undefined'?window:globalThis);
