@@ -1,0 +1,127 @@
+/* ORION A3 — additive UI only. DOM, finance and storage are not touched. */
+:root {
+  --a3-dark:#124d37;
+  --a3-green:#0b6645;
+  --a3-pale:#e8f4ee;
+  --a3-line:#dce9e2;
+  --a3-secondary:#53685d;
+  --a3-radius:16px;
+}
+#app { --mut:var(--a3-secondary); --line:var(--a3-line); --nav:64px; }
+#app .top { align-items:center; padding:calc(env(safe-area-inset-top) + 5px) 14px 5px; background:#f7fbf8; border-bottom:1px solid var(--a3-line); }
+#app .top h1 { color:var(--a3-dark); font-size:clamp(17px,4.6vw,23px); }
+#app .top > div { min-width:0; }
+#app .top .period-pill { margin:0; min-height:44px; padding:5px 10px; color:var(--a3-green); }
+#app .top .bell { width:44px; height:44px; flex:none; }
+#app #view { padding:7px 12px calc(var(--nav) + env(safe-area-inset-bottom) + 14px); }
+#app #view > .stack { gap:9px; min-width:0; }
+#app #view > :is(.exp-page,.pl-page,.an-page,.sv-page,.gl-page) { padding-bottom:0; }
+#app #view .card { padding:12px; border-radius:var(--a3-radius); box-shadow:0 3px 12px #13432a0c; }
+#app #view .sec-head { min-height:34px; margin-block:0 4px; }
+#app #view .sec-head h2 { color:var(--a3-dark); font-size:15px; line-height:1.25; }
+#app #view .sec-head > .link { min-height:44px; color:var(--a3-green); }
+#app .nav { padding-inline:3px; border-color:var(--a3-line); background:#fff; gap:0; }
+#app .nav button { color:var(--a3-secondary); font-size:20px; gap:3px; position:relative; }
+#app .nav button.active { color:var(--a3-green); background:var(--a3-pale); border-radius:11px; }
+#app .nav button.active::before { content:""; position:absolute; inset:3px auto auto; width:16px; height:2px; border-radius:2px; background:currentColor; }
+#app .nav small { font-size:clamp(8px,2.64vw,10px); font-weight:800; }
+#app :is(button,summary,input,select,textarea,a):focus-visible,
+#sheet :is(button,summary,input,select,textarea,a):focus-visible {
+  outline:2px solid var(--a3-green);
+  outline-offset:2px;
+}
+#app .nav button:focus-visible { outline-offset:-4px; }
+#app #view :is(.exp-add,.pl-add,.exp-search,.pl-search,.pl-seg button,.exp-tab,.an-per,.gl-tab,[data-add-goal],.bilan-a2-run,.bilan-a2-ask) { min-height:44px; }
+#app #view :is(.exp-chip,.pl-chip) { min-height:38px; }
+#app #view :is(.exp-add,.pl-add,[data-add-goal]) { background:#096642; box-shadow:none; }
+#app #view :is(.an-sub,.sv-sub,.gl-sub) { display:none; } /* descriptive slogans, not controls */
+#app #view :is(.exp-sum,.pl-sum,.an-kpis,.gl-ov) {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px;
+  font-variant-numeric:tabular-nums;
+}
+#app #view .gl-ov { grid-template-columns:repeat(3,minmax(0,1fr)); }
+#app #view :is(.exp-sum .m,.pl-sum .m,.an-kpi,.gl-ovc) {
+  min-width:0; padding-inline:5px;
+}
+#app #view :is(.exp-sum .m,.pl-sum .m,.an-kpi,.gl-ovc) :is(small,b) {
+  white-space:normal; overflow:visible; text-overflow:clip; overflow-wrap:anywhere; line-height:1.18;
+}
+#app #view :is(.exp-sum .m,.pl-sum .m,.an-kpi,.gl-ovc) small { min-height:2.35em; }
+#app #view :is(.exp-sum .m,.pl-sum .m,.an-kpi,.gl-ovc) b { font-size:clamp(12px,3.5vw,17px); letter-spacing:-.015em; }
+#app #view :is(.an-kpi.rev b,.pl-sum .rev b,.exp-sum .pos b) { color:#097247; }
+#app #view :is(.an-kpi.dep b,.pl-sum .dep b) { color:#ac3152; }
+#app #view :is(.an-kpi.cons b,.pl-sum .ech b) { color:#225ca7; }
+#app #view :is(.home-fidelity-balance .val,.exp-amt,.sv-hero-a b,.sv-hero-b b,.sv-pocket .pct,.gl-ovc b,.bilan-kpi) { font-variant-numeric:tabular-nums; }
+#app #view .home-main { padding:11px 11px 9px; }
+#app #view .home-quick { gap:4px; }
+#app #view .home-quick button { padding-inline:0; line-height:1.17; min-height:56px; color:#254b3a; }
+#app #view .home-quick button .qi { border-radius:12px; }
+#app #view .exp-toolbar .exp-search input { min-width:0; }
+#app #view .exp-tab .ts { font-size:10px; color:var(--a3-secondary); }
+#app #view .exp-paidhead { min-height:44px; }
+#app #view .exp-row .exp-right .exp-amt { font-size:clamp(12px,3.65vw,16px); }
+#app #view .pl-cal .pl-day { min-width:0; min-height:44px; }
+#app #view .an-per { padding-inline:11px; }
+#app #view .an-yearnav button { width:44px; height:44px; }
+#app #view .sv-heros { gap:7px; }
+#app #view :is(.sv-hero-a,.sv-hero-b) { padding:11px; border-radius:var(--a3-radius); }
+#app #view .sv-hero-a { background:#0a6b46; box-shadow:none; }
+#app #view :is(.sv-hero-a b,.sv-hero-b b) { overflow-wrap:anywhere; font-size:clamp(18px,5.6vw,27px); }
+#app #view .sv-pocket .pmain b { white-space:normal; overflow-wrap:anywhere; }
+#app #view .sv-pocket { min-height:50px; }
+#app #view .gl-ovc { padding-block:8px; }
+#app #view .gl-tab { white-space:normal; }
+#app #view .gl-sort { max-width:100%; }
+#app #view .menu-profile { border-left:4px solid var(--a3-green); }
+#app #view .group-title { margin:4px 2px 4px; padding:0 3px; color:var(--a3-dark); line-height:1.35; font-weight:800; }
+#app #view .menu .row { min-height:44px; padding-block:5px; }
+#app #view .menu .ico { border-radius:10px; }
+#app #view .orion-bilan-v73 :is(summary,.bilan-a2-field input,.bilan-a2-field textarea) { min-height:44px; }
+#app #view .orion-bilan-v73 summary { align-content:center; }
+#app #view .orion-bilan-v73 input,
+#app #view .orion-bilan-v73 textarea,
+#app #view .orion-bilan-v73 select { max-width:100%; }
+#sheet #sheetClose { min-width:44px; min-height:44px; }
+@media(max-width:520px) {
+  #app .top > div { display:flex; align-items:center; gap:5px 7px; flex-wrap:wrap; }
+  #app .top .period-pill { font-size:11px; min-width:0; }
+  #app #view .exp-tab .ts { display:none; } /* supplementary sort text; control remains */
+  #app #view .gl-tabs { flex-wrap:wrap; }
+}
+@media(max-width:350px) {
+  #app .top { padding-inline:9px; }
+  #app #view { padding-inline:8px; }
+  #app #view :is(.exp-sum .m,.pl-sum .m,.an-kpi,.gl-ovc) { padding-inline:3px; }
+  #app #view .home-quick .qi { width:36px; height:36px; }
+}
+@media(min-width:860px) {
+  #app:not(.strategy-wide), #app:has(.home-main) { width:100%; max-width:1100px; }
+  #app .top { padding:9px 20px; }
+  #app .top > div { display:flex; align-items:center; gap:12px; }
+  #app .nav, #app:has(.home-main) .nav { max-width:min(1100px,calc(100% - 40px)); }
+  #app #view { padding:13px 19px calc(var(--nav) + 17px); }
+  #app #view > .stack:not(.strategy-grid-layout) { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:12px; }
+  #app #view > .stack:not(.strategy-grid-layout) > :is(.home-main,.home-quick,.exp-toolbar,.pl-toolbar,.exp-tabs,.pl-seg,.an-periods,.an-yearnav,.sv-heros,.gl-tabs,.menu-profile,.sec-head,.orion-bilan-v73) { grid-column:1 / -1; }
+  #app #view > :is(.exp-page,.pl-page,.gl-page,.an-page) > :is(.exp-chips,.pl-chips,.pl-cal,.gl-ov,.card:has(.exp-row),.card:has(.exp-sum),.card:has(.pl-sum),.card:has(.gl-ov),.card:has(.an-kpis)) { grid-column:1 / -1; }
+  #app #view .home-main { padding:13px 16px 11px; }
+  #app #view .home-quick { gap:8px; }
+  #app #view .home-quick button { background:#fff; border-radius:12px; border:1px solid var(--a3-line); }
+}
+@media(min-width:860px) {
+  #app #view > .stack > .orion-guide { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 16px; align-items:center; }
+  #app #view > .stack > .orion-guide p { grid-column:1; margin:0; }
+  #app #view > .stack > .orion-guide > button { grid-column:2; grid-row:1 / span 2; min-height:44px; width:auto; }
+}
+
+/* A3 · Les contrôles des formulaires restent lisibles et faciles à atteindre. */
+#sheet { max-height:min(88dvh,720px); overscroll-behavior:contain; scroll-padding-block:64px 16px; }
+#sheet .sheet-head { position:sticky; top:0; z-index:1; gap:8px; min-height:48px; background:#fff; border-bottom:1px solid var(--a3-line); }
+#sheet .sheet-head h2 { min-width:0; color:var(--a3-dark); font-size:clamp(16px,4.6vw,20px); overflow-wrap:anywhere; }
+#sheet .sheet-head button { flex:none; color:var(--a3-green); }
+#sheet .form { min-width:0; gap:10px; margin-top:10px; }
+#sheet .form .two { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#sheet .form label { min-width:0; color:var(--a3-secondary); font-size:12px; text-transform:none; }
+#sheet .form :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]),select,textarea) { min-width:0; min-height:44px; margin-top:4px; padding:9px 10px; border-color:var(--a3-line); }
+#sheet .form .action { min-height:44px; background:#096642; }
+@media(max-width:520px) { #sheet .form :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]),select,textarea) { font-size:16px; } }
+@media(min-width:860px) { #sheet { width:min(560px,100% - 40px); } }

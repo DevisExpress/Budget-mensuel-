@@ -197,10 +197,10 @@
   let page = 'home';
   let lastRenderedPage = null; // used by render() to reset scroll only on real page changes
   let txFilter = 'all';
-  let txView = 'due';       // 'due' | 'paid' — grands onglets Dépenses
+  let legacyAnalysisOpen=false;
+  let txView = 'all';       // 'all' | 'due' | 'paid'
   let txQuick = 'all';      // all | late | installments | recurring
   let txQuery = '';         // recherche live
-  let txPaidOpen = false;   // section "Payées récemment" repliée par défaut
   let planningRange = 30;
   let glView = 'list';       // 'list' | 'table'
   let glSort = 'progress';   // progress | priority | date | amount
@@ -286,8 +286,7 @@
     return i;
   }
 
-  function generateTemplates(k) {
-    const mo = budget.monthlyData[k] || { income: [], expenses: [], savings: { amount: 0, paid: false, date: '' }, meta: {} };
+  function fillMissingTemplates(mo, k) {
     let changed = false;
     (budget.recurringTemplates || []).forEach(t => {
       const occ = occurrenceIndex(t, k);
@@ -308,6 +307,12 @@
       list.push(nr);
       changed = true;
     });
+    return changed;
+  }
+
+  function generateTemplates(k) {
+    const mo = budget.monthlyData[k] || { income: [], expenses: [], savings: { amount: 0, paid: false, date: '' }, meta: {} };
+    const changed = fillMissingTemplates(mo, k);
     budget.monthlyData[k] = mo;
     if (changed) saveBudget();
   }
@@ -321,7 +326,12 @@
 
   // Projection en lecture seule (sans persister) pour la planification sur plusieurs mois.
   function projectMonth(k) {
-    if (budget.monthlyData[k]) { generateTemplates(k); return budget.monthlyData[k]; }
+    const saved = budget.monthlyData[k];
+    if (saved) {
+      const preview = { ...saved, income: [...saved.income], expenses: [...saved.expenses] };
+      fillMissingTemplates(preview, k);
+      return preview;
+    }
     const fake = { income: [], expenses: [] };
     (budget.recurringTemplates || []).forEach(t => {
       const occ = occurrenceIndex(t, k);
@@ -394,11 +404,16 @@
     abonnements: '📺', assurances: '🛡️', credits: '🏦', enfants: '🧸', autres: '✨'
   });
   function templateOf(r) { return r && r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null; }
+  function expenseBrandOf(name, cat) {
+    const registry = window.ORION_MASTER_EXPENSE_ICONS;
+    if (!registry) return brandOf(name, cat);
+    return registry.identify(name) || {mark: CAT_EMOJI[cat] || '✨', cls:'brand-generic', label:null, suggestedCat:cat || 'autres', matched:false};
+  }
   function identityOf(r) {
     const tpl = templateOf(r);
     const custom = (r && r.customEmoji) || (tpl && tpl.customEmoji) || '';
     if (custom) return { mark: custom, cls: 'brand-generic', label: null, custom: true };
-    const br = brandOf(r.name, r.cat);
+    const br = expenseBrandOf(r.name, r.cat);
     if (br.matched) return br;
     return { mark: CAT_EMOJI[r.cat] || br.mark || '✨', cls: 'brand-generic', label: null };
   }
@@ -463,8 +478,8 @@
     return out;
   }
 
-  function ensureCalendarExpensesForMonth(k) {
-    const mo = budget.monthlyData[k] || (budget.monthlyData[k] = { income: [], expenses: [], savings: { amount: 0, paid: false, date: '' }, meta: {} });
+  function ensureCalendarExpensesForMonth(k, preview = null) {
+    const mo = preview || budget.monthlyData[k] || (budget.monthlyData[k] = { income: [], expenses: [], savings: { amount: 0, paid: false, date: '' }, meta: {} });
     mo.expenses = Array.isArray(mo.expenses) ? mo.expenses : [];
     const desired = desiredCalendarExpensesForMonth(k);
     const wanted = new Map(desired.map(x => [`${x.sourceType}|${x.sourceEventId}|${x.sourceOccurrenceDate}`, x]));
@@ -863,7 +878,28 @@
       backups: renderBackups
     }[page] || renderHome;
     fn();
-    if (page === 'analysis') window.ORION_BILAN_V73?.mount($('#view .an-page'), bilanV73, CATS);
+    window.ORION_MASTER_OVERVIEW?.mount($('#view'), page, {
+      monthly:()=>{const m=budget.monthlyData[key()]||{};const opening=m.meta?.openingBalance;
+        return {totals:Core.totals(m),confirmed:m.meta?.balanceConfirmed===true&&(typeof opening==='number'||(typeof opening==='string'&&opening.trim()!==''))&&Number.isFinite(Number(opening)),
+          realized:m.savings?.paid===true?num(m.savings.amount):null,categories:catTotals(m,false),categoryNames:CATS};},
+      planning:bilanV73,
+      savings:()=>{const st=svStatus(key());return {total:pocketsTotal(),monthly:st.validated?st.realized:null,pockets:extra.pockets||[]};},
+      goals:()=>({goals,pockets:extra.pockets||[]})
+    });
+    if (page === 'analysis') {
+      const analysis=$('#view .an-page');
+      window.ORION_BILAN_V73?.mount(analysis,bilanV73,CATS);
+      const visible=analysis?.querySelector(':scope > .op-dashboard');
+      const legacy=visible?Array.from(analysis.children).filter(node=>node!==visible):[];
+      if(legacy.length){
+        const drawer=document.createElement('details');
+        drawer.id='orionLegacyAnalysis';drawer.className='op-legacy-analysis';drawer.open=legacyAnalysisOpen;
+        drawer.addEventListener('toggle',()=>{if(drawer.isConnected)legacyAnalysisOpen=drawer.open;});
+        const summary=document.createElement('summary');summary.textContent='Outils d’analyse détaillés';
+        const body=document.createElement('div');body.className='op-legacy-analysis-body';
+        body.append(...legacy);drawer.append(summary,body);analysis.append(drawer);
+      }
+    }
     updateBadge();
     // Navigating to a different screen must start at the top: without this, a scroll position
     // inherited from a longer previous page can land mid-content under the sticky header,
@@ -886,7 +922,7 @@
   function rowTx(r, type, idx) {
     const done = r.paid || isAutoIncome(r);
     const info = type === 'expense' ? dueInfo(r) : { cls: done ? 'paid' : 'future', label: done ? 'Reçu' : 'En attente' };
-    const br = brandOf(r.name, r.cat);
+    const br = type==='expense' ? identityOf(r) : brandOf(r.name, r.cat);
     const tpl = r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null;
     return `<div class="row tx-row ${done ? 'done' : ''}">
       <button class="tx-check ${info.cls}" data-toggle="${type}" data-index="${idx}" aria-label="${done ? 'Marquer comme non payé' : 'Marquer comme payé'}">${done ? '✓' : ''}</button>
@@ -947,15 +983,22 @@
     return extra.notifications;
   }
   function actualMonthKey() { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth()+1)}`; }
-  function notificationExpenses() {
+  function notificationExpenses({previewOnly = false} = {}) {
     const set = notificationSettings(), leads = new Set(set.leadDays.map(Number));
     const now = new Date(); now.setHours(0,0,0,0);
     const out = [];
     for (let add=0; add<=1; add++) {
       const k = monthKeyAdd(actualMonthKey(), add);
       const mo = budget.monthlyData[k] || null;
-      if (mo) { generateTemplates(k); ensureCalendarExpensesForMonth(k); }
-      const src = budget.monthlyData[k] || projectMonth(k);
+      let src;
+      if (previewOnly) {
+        const planned = projectMonth(k);
+        src = mo ? { ...planned, expenses: planned.expenses.map(r => r ? { ...r } : r) } : planned;
+        if (mo) ensureCalendarExpensesForMonth(k, src);
+      } else {
+        if (mo) { generateTemplates(k); ensureCalendarExpensesForMonth(k); }
+        src = budget.monthlyData[k] || projectMonth(k);
+      }
       (src.expenses || []).forEach((r, idx) => {
         if (r.paid || !r.dueDate) return;
         const days = daysUntilDate(r.dueDate);
@@ -984,8 +1027,15 @@
     const suffix = Number.isFinite(bal) ? ` Solde estimé après les prélèvements prévus : ${eur(bal)}.` : '';
     return `${item.r.name || 'Dépense'} de ${eur(item.r.amount)} prévu ${when}.${suffix}`;
   }
-  function notificationId(item) {
+  function oldNotificationId(item) {
     return `${item.r.templateId || item.r.sourceEventId || item.r.name}|${item.r.dueDate}|${item.days}`;
+  }
+  function notificationId(item) {
+    const {r,key,idx,days}=item;
+    const identity=r.templateId?['recurrence',r.templateId]:
+      r.sourceEventId?['calendrier',r.sourceType||'',r.sourceEventId,r.sourceOccurrenceDate||r.dueDate]:
+      r.id?['operation',r.id]:['ancienne-ligne',key,idx];
+    return 'rc1:'+JSON.stringify([...identity,r.dueDate,days]);
   }
   function readNotified() { const x = safeParse(localStorage.getItem(KEY_NOTIFIED), {}); return x && typeof x === 'object' ? x : {}; }
   function cleanupNotified(map) { const lim = Date.now()-45*86400000; Object.keys(map).forEach(k => { if (num(map[k]) < lim) delete map[k]; }); return map; }
@@ -1003,10 +1053,37 @@
     if(window.ORION_NATIVE?.isNative){try{await window.ORION_NATIVE.syncReminders();}catch{actionError(Error('Les rappels n’ont pas pu être programmés. Vérifie les autorisations et réessaie.'));}return;}
     const set = notificationSettings(); if (!set.enabled) return;
     const map = cleanupNotified(readNotified()); let changed=false;
-    for (const item of notificationExpenses()) {
-      const id = notificationId(item); if (!force && map[id]) continue;
+    const items=notificationExpenses(), groups=new Map();
+    for (const item of items) {
+      const oldId=oldNotificationId(item), id=notificationId(item);
+      if (!groups.has(oldId)) groups.set(oldId,{count:0,ids:new Set()});
+      groups.get(oldId).count++; groups.get(oldId).ids.add(id);
+    }
+    const bridgeKey=oldId=>'rc1-retour:'+JSON.stringify(oldId);
+    const hasBridge=oldId=>Object.hasOwn(map,bridgeKey(oldId))&&map[bridgeKey(oldId)]===map[oldId];
+    for (const item of items) {
+      const id=notificationId(item), oldId=oldNotificationId(item);
+      const oldSent=groups.get(oldId).count===1&&Object.hasOwn(map,oldId)&&!hasBridge(oldId);
+      if (!force && (Object.hasOwn(map,id)||oldSent)) continue;
       const ok = await browserNotify('Budget Orion · Dépense à venir', notificationMessage(item), id);
       if (ok) { map[id]=Date.now(); changed=true; }
+    }
+    // A2 only understands the old key. Create it after every distinct A3
+    // reminder in the group is recorded. A3 must never treat it as evidence
+    // that a new reminder sharing the old key has already been sent.
+    for (const [oldId,{ids}] of groups) {
+      const shadow=bridgeKey(oldId);
+      if (Object.hasOwn(map,oldId)&&!hasBridge(oldId)) continue;
+      let first=Infinity;
+      for (const id of ids) {
+        if (!Object.hasOwn(map,id)||!Number.isFinite(map[id])||map[id]<=0) { first=0; break; }
+        first=Math.min(first,map[id]);
+      }
+      if (first>0&&Number.isFinite(first)) {
+        if (map[oldId]!==first||!hasBridge(oldId)) { map[oldId]=first; map[shadow]=first; changed=true; }
+      } else if (hasBridge(oldId)) {
+        delete map[oldId]; delete map[shadow]; changed=true;
+      }
     }
     if (changed) try { localStorage.setItem(KEY_NOTIFIED, JSON.stringify(map)); } catch {}
   }
@@ -1021,7 +1098,7 @@
     return ok;
   }
   function notificationCenter() {
-    const list = notificationExpenses();
+    const list = notificationExpenses({previewOnly:true});
     const perm = window.ORION_NATIVE?.isNative?(notificationSettings().enabled?'granted':'default'):('Notification' in window)?Notification.permission:'unsupported';
     openSheet('🔔 Alertes de dépenses', `<div class="insight">${window.ORION_NATIVE?.isNative?'Autorise les rappels locaux pour les échéances à venir. Le téléphone peut retarder ou masquer les alertes selon ses réglages.':'Les alertes web sont vérifiées à l’ouverture et au retour dans Orion. Elles ne sont pas garanties quand l’application est fermée.'}</div>
       <section class="card list">${list.length ? list.map(x => { const id=identityOf(x.r); return `<div class="row"><div class="brandmark ${id.cls}">${esc(id.mark)}</div><div class="row-main"><b>${esc(x.r.name)}</b><small>${x.days===1?'Demain':'Dans '+x.days+' jours'} · ${dateLabel(x.r.dueDate)}</small></div><b>-${eur(x.r.amount)}</b></div>`; }).join('') : '<div class="empty">Aucune dépense à notifier dans les 2 prochains jours.</div>'}</section>
@@ -1078,7 +1155,7 @@
       const items = (mo.expenses || []).filter(r => !r.paid).slice().sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
       body = `<section class="card">${line('Compte (solde disponible)', eur(t.current))}${line('Total engagé ce mois', eur(t.tex))}${line('Déjà prélevé', eur(t.pex))}${line('Prélèvements restant à venir', '- ' + eur(t.future), 'neg')}${line('Disponible réel estimé', eur(t.current - t.future), (t.current - t.future) >= 0 ? 'pos' : 'neg')}</section>
         <div class="sec-head" style="margin-top:6px"><h2>Prélèvements restant à venir</h2></div>
-        <section class="card list">${items.length ? items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row clickable" data-edit-tx="expense" data-index="${idx}"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b>-${eur(r.amount)}</b></div>`; }).join('') : '<div class="empty">✓ Tout est réglé pour ce mois.</div>'}</section>`;
+        <section class="card list">${items.length ? items.map(r => { const idx = mo.expenses.indexOf(r); const br = identityOf(r); const di = dueInfo(r); return `<div class="row clickable" data-edit-tx="expense" data-index="${idx}"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b>-${eur(r.amount)}</b></div>`; }).join('') : '<div class="empty">✓ Tout est réglé pour ce mois.</div>'}</section>`;
     } else if (kind === 'projection') {
       title = 'Projection fin de mois';
       body = `<section class="card">${line('Solde de départ',eur(t.opening))}${line('Revenus reçus et attendus', eur(t.tin))}${line('Dépenses prévues et réglées', '- ' + eur(t.tex), 'neg')}${line('Épargne sortie du compte','- '+eur(t.outSaving),'neg')}${line('= Projection', eur(t.final))}</section><div class="insight">Estimation si les revenus attendus sont reçus et les dépenses prévues sont réglées. Les opérations non saisies ne sont pas incluses. Revenus encore à recevoir : ${eur(t.tin - t.pin)}.</div>`;
@@ -1093,7 +1170,7 @@
     const mo = monthObj();
     const items = (mo.expenses || []).filter(r => !r.paid).slice().sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
     if (!items.length) { toast('✓ Tout est réglé pour ce mois'); return; }
-    const body = `<section class="card list">${items.map(r => { const idx = mo.expenses.indexOf(r); const br = brandOf(r.name, r.cat); const di = dueInfo(r); return `<div class="row"><button class="tx-check ${di.cls}" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"></button><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main clickable" data-edit-tx="expense" data-index="${idx}"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b class="amt">-${eur(r.amount)}</b></div>`; }).join('')}</section>`;
+    const body = `<section class="card list">${items.map(r => { const idx = mo.expenses.indexOf(r); const br = identityOf(r); const di = dueInfo(r); return `<div class="row"><button class="tx-check ${di.cls}" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"></button><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div class="row-main clickable" data-edit-tx="expense" data-index="${idx}"><b>${esc(r.name)}</b><small>${di.label}${r.dueDate ? ' · ' + dateLabel(r.dueDate) : ''}</small></div><b class="amt">-${eur(r.amount)}</b></div>`; }).join('')}</section>`;
     openSheet('À payer ce mois', body);
   }
 
@@ -1228,15 +1305,45 @@
   }
 
   /* ---- Dépenses : helpers dédiés (ne modifient pas rowTx, partagé ailleurs) ---- */
-  function expDueRank(r) { const d = daysUntilDate(r.dueDate); if (d == null) return 1e6; return d; }
+  // Calendar days, not local 24-hour intervals (DST changes are not extra days).
+  function expenseDay(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const d = new Date(value+'T00:00:00Z');
+    return Number.isFinite(+d) && d.toISOString().slice(0,10) === value ? +d / 86400000 : null;
+  }
+  function expenseDays(value) {
+    const day=expenseDay(value), now=expenseDay(today());
+    return day===null||now===null ? null : day-now;
+  }
+  function expenseDeadline(paid, date) {
+    if (paid) return {status:'paid',tone:'green',text:'Payée'};
+    const days=expenseDays(date);
+    if (days===null) return {status:'undated',tone:'muted',text:'Échéance non renseignée'};
+    if (days<0) return {status:'late',tone:'red',text:'En retard de '+(-days)+' jour'+(days===-1?'':'s')};
+    if (days===0) return {status:'today',tone:'red',text:'Aujourd’hui'};
+    if (days===1) return {status:'soon',tone:'amber',text:'Demain'};
+    if (days===2) return {status:'soon',tone:'amber',text:'Dans 2 jours'};
+    return {status:days<=7?'anticipate':'future',tone:days<=7?'green':'muted',text:'Dans '+days+' jours'};
+  }
+  function expDueRank(r) { return expenseDays(r.dueDate) ?? 1e7; }
+  // The historical planning cards use this older three-level color vocabulary.
   function expColor(r) {
     if (r.paid) return 'green';
-    const d = daysUntilDate(r.dueDate);
-    if (d == null) return 'green';
-    if (d <= 0) return 'red';
-    if (d <= 5) return 'orange';
-    return 'green';
+    const days=daysUntilDate(r.dueDate);
+    return days==null?'green':days<=0?'red':days<=5?'orange':'green';
   }
+  // Keep the visible date badge current across midnight or return from standby,
+  // without refreshing the budget, interrupting form entry or writing storage.
+  function refreshVisibleExpenseDeadlines() {
+    for (const badge of document.querySelectorAll('#view .exp-relative[data-deadline-date]')) {
+      const next=expenseDeadline(false,badge.dataset.deadlineDate);
+      if (next.text!==badge.textContent) badge.textContent=next.text;
+      badge.dataset.tone=next.tone;badge.dataset.deadline=next.status;
+    }
+  }
+  window.setInterval(refreshVisibleExpenseDeadlines,60000);
+  window.addEventListener('focus',refreshVisibleExpenseDeadlines);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshVisibleExpenseDeadlines();});
   function instProgress(r) {
     const tpl = templateOf(r);
     if (!tpl || num(tpl.installments) <= 0) return null;
@@ -1247,83 +1354,69 @@
   function matchQuery(r, q) {
     if (!q) return true;
     const tpl = templateOf(r);
-    const hay = [r.name, CATS[r.cat], brandOf(r.name, r.cat).label, r.note, String(num(r.amount)), eur(r.amount), freqLabel(tpl)].join(' ').toLowerCase();
+    const hay = [r.name, CATS[r.cat], identityOf(r).label, brandOf(r.name, r.cat).label, r.note, String(num(r.amount)), eur(r.amount), freqLabel(tpl)].join(' ').toLowerCase();
     return hay.includes(q.toLowerCase());
   }
   function passQuick(r) {
-    if (txQuick === 'late') { const d = daysUntilDate(r.dueDate); return d != null && d < 0; }
+    if (txQuick === 'late') { const d = expenseDays(r.dueDate); return !r.paid && d != null && d < 0; }
     if (txQuick === 'installments') { const t = templateOf(r); return !!(t && num(t.installments) > 0); }
     if (txQuick === 'recurring') { return !!(r.templateId && !(templateOf(r) && num(templateOf(r).installments) > 0)); }
     return true;
   }
-  function expDueRow(r, idx) {
-    const id = identityOf(r), info = dueInfo(r), color = expColor(r), tpl = templateOf(r);
-    const ip = instProgress(r);
-    const instLine = ip ? `<div class="exp-ins"><span class="ins-badge">Échéance ${ip.n} sur ${ip.tot}</span><span class="ins-dots">${Array.from({ length: ip.tot }, (_, i) => `<i class="ins-dot ${i < ip.n ? 'on' : ''}"></i>`).join('')}</span></div>` : '';
-    const dotColor = ip ? 'blue' : color;
-    return `<div class="exp-row" data-swipe="${idx}">
-      <button class="exp-dotcol" data-toggle="expense" data-index="${idx}" aria-label="Marquer payé"><span class="exp-ring dot-${dotColor}"></span></button>
-      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${esc(id.mark)}</button>
-      <div class="exp-main clickable" data-edit-tx="expense" data-index="${idx}">
-        <b>${esc(r.name || 'Sans libellé')}</b>
-        <small>${esc(CATS[r.cat] || 'Autres')} · ${freqLabel(tpl)}</small>
-        <div class="exp-tags"><span class="exp-badge b-${dotColor}">${info.label}</span><span class="exp-date">${r.dueDate ? dateLabel(r.dueDate) : 'Sans date'}</span>${r.reportedFrom ? '<span class="exp-badge b-orange">Reportée</span>' : ''}</div>
-        ${instLine}
-      </div>
-      <div class="exp-right clickable" data-edit-tx="expense" data-index="${idx}">
-        <b class="exp-amt">-${eur(r.amount)}</b><small class="when-${dotColor}">${info.label}</small>
-      </div>
-      <span class="exp-chev">›</span>
-    </div>`;
+  const expenseGlyphs = Object.freeze({
+    spotify:'M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4',
+    edf:'M13 2 4 14h7l-1 8 10-12h-7z',
+    assurance:'M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10zm-3-10 2 2 4-4',
+    loyer:'M3 10 12 3l9 7v10h-6v-7H9v7H3z',
+    cadeau:'M4 11h16v10H4zm-1-4h18v4H3zm9 14V7m0 0H8a2.5 2.5 0 1 1 2.2-3.7L12 7zm0 0h4a2.5 2.5 0 1 0-2.2-3.7z'
+  });
+  function expenseBadgeContent(id) {
+    if(id.custom) return esc(id.mark);
+    if(id.id==='free') return 'free';
+    const icon=id.id&&Object.hasOwn(expenseGlyphs,id.id)?expenseGlyphs[id.id]:null;
+    return icon?`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${icon}"/></svg>`:esc(id.mark);
   }
-  function expPaidRow(r, idx) {
-    const id = identityOf(r), tpl = templateOf(r);
-    return `<div class="exp-row paid" data-swipe="${idx}">
-      <button class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${esc(id.mark)}</button>
-      <div class="exp-main clickable" data-edit-tx="expense" data-index="${idx}">
-        <b>${esc(r.name || 'Sans libellé')}</b>
-        <small>${esc(CATS[r.cat] || 'Autres')} · ${freqLabel(tpl)}</small>
-        <small class="exp-date">${r.paidDate ? 'Payée ' + dateLabel(r.paidDate) : (r.dueDate ? dateLabel(r.dueDate) : '')}</small>
+  function expenseListRow(r, idx) {
+    const id=identityOf(r), paid=r.paid===true, badge=expenseDeadline(paid,r.dueDate);
+    const presetDate=expenseDay(r.dueDate)!==null, settledDate=paid&&expenseDay(r.paidDate)!==null;
+    const shownDate=presetDate?r.dueDate:settledDate?r.paidDate:'';
+    const description=shownDate?'<time class="exp-date" datetime="'+esc(shownDate)+'" aria-label="'+(presetDate?'Échéance du ':'Réglée le ')+esc(dateLabelLong(shownDate))+'">'+(presetDate?'':'Réglée le ')+esc(dateLabel(shownDate))+'</time>':paid?'Sans date prévue':'';
+    const ip=instProgress(r), recurring=templateOf(r);
+    const info=ip?'Échéance '+ip.n+' sur '+ip.tot:recurring?freqLabel(recurring):'';
+    return `<div class="exp-row ${paid?'paid':''}" data-swipe="${idx}">
+      <button type="button" class="brandmark exp-logo ${id.cls}" data-edit-emoji="expense" data-index="${idx}" aria-label="Changer l’icône">${expenseBadgeContent(id)}</button>
+      <button type="button" class="exp-main clickable" data-edit-tx="expense" data-index="${idx}">
+        <b>${esc(r.name||'Sans libellé')}</b>
+        <small class="exp-meta master-expense-meta">${esc(CATS[r.cat]||'Autres')}${description?' · '+description:''}</small>
+        <span class="exp-relative master-expense-status" data-tone="${badge.tone}" data-deadline="${badge.status}" ${!paid&&presetDate?'data-deadline-date="'+esc(r.dueDate)+'"':''}>${badge.text}</span>
+        ${info||r.reportedFrom?`<small class="exp-ins">${esc([info,r.reportedFrom?'Reportée':''].filter(Boolean).join(' · '))}</small>`:''}
+      </button>
+      <div class="exp-right">
+        <b class="exp-amt">${eur(r.amount)}</b>
+        <button type="button" class="exp-pay-check" role="checkbox" aria-checked="${paid}" aria-label="Dépense payée : ${esc(r.name||'Sans libellé')}" data-toggle="expense" data-index="${idx}"><span aria-hidden="true">${paid?'✓':''}</span></button>
       </div>
-      <div class="exp-right"><b class="exp-amt">-${eur(r.amount)}</b><span class="exp-paidlbl">Payée</span></div>
-      <button class="exp-done" data-toggle="expense" data-index="${idx}" aria-label="Marquer non payé">✓</button>
     </div>`;
   }
   function renderTransactions() {
-    setTitle('Dépenses');
+    setTitle('Mes dépenses');
     const m = monthObj();
     const t = totals();
     const all = (m.expenses || []).map((r, i) => ({ r, i }));
     const q = txQuery.trim();
     const due = all.filter(x => !x.r.paid).filter(x => passQuick(x.r) && matchQuery(x.r, q)).sort((a, b) => expDueRank(a.r) - expDueRank(b.r));
-    const paid = all.filter(x => x.r.paid).filter(x => matchQuery(x.r, q)).sort((a, b) => (b.r.paidDate || b.r.dueDate || '').localeCompare(a.r.paidDate || a.r.dueDate || ''));
-    const dueCount = all.filter(x => !x.r.paid).length;
-    const paidCount = all.filter(x => x.r.paid).length;
-    const lateCount = all.filter(x => { const d = daysUntilDate(x.r.dueDate); return !x.r.paid && d != null && d < 0; }).length;
+    const paid = all.filter(x => x.r.paid).filter(x => passQuick(x.r) && matchQuery(x.r, q)).sort((a, b) => (b.r.paidDate || b.r.dueDate || '').localeCompare(a.r.paidDate || a.r.dueDate || ''));
+    const lateCount = all.filter(x => { const d = expenseDays(x.r.dueDate); return !x.r.paid && d != null && d < 0; }).length;
     const instCount = all.filter(x => { const tp = templateOf(x.r); return tp && num(tp.installments) > 0; }).length;
     const recCount = all.filter(x => x.r.templateId && !(templateOf(x.r) && num(templateOf(x.r).installments) > 0)).length;
     const paidPct = t.tex > 0 ? Math.round((t.pex / t.tex) * 100) : 0;
 
     const chip = (id, label, count) => `<button class="exp-chip ${txQuick === id ? 'active' : ''}" data-tx-quick="${id}">${label}${count != null ? `<span class="c">${count}</span>` : ''}</button>`;
 
-    const dueList = due.length ? due.map(x => expDueRow(x.r, x.i)).join('') : '<div class="empty">✓ Rien à payer pour ce filtre.</div>';
-    const paidPreview = txPaidOpen ? paid : paid.slice(0, 3);
-    const paidList = paid.length ? paidPreview.map(x => expPaidRow(x.r, x.i)).join('') : '<div class="empty">Aucune dépense payée.</div>';
-
-    const listBlock = txView === 'due'
-      ? `<section class="card">
-           <div class="exp-lhead"><h2>À venir</h2><span class="exp-sort">↕ Trier par date</span></div>
-           ${dueList}
-         </section>
-         <section class="card">
-           <button class="exp-paidhead" data-tx-paidtoggle><span class="l"><span class="ic">✓</span>Payées récemment${paidCount ? ` (${paidCount})` : ''}</span><span class="exp-caret ${txPaidOpen ? 'open' : ''}">˅</span></button>
-           ${txPaidOpen || paidCount <= 3 ? paidList : paid.slice(0, 3).map(x => expPaidRow(x.r, x.i)).join('')}
-           ${paidCount > 3 && !txPaidOpen ? '<button class="link exp-voir" data-tx-paidtoggle>Tout voir ›</button>' : ''}
-         </section>`
-      : `<section class="card">
-           <div class="exp-lhead"><h2>Payées récemment</h2></div>
-           ${paid.length ? paid.map(x => expPaidRow(x.r, x.i)).join('') : '<div class="empty">Aucune dépense payée ce mois-ci.</div>'}
-         </section>`;
+    const visible=txView==='paid'?paid:txView==='due'?due:[...due,...paid];
+    const listBlock=`<section class="card exp-list master-expense-list">
+      <div class="exp-lhead"><h2>Mes dépenses</h2><span class="exp-sort">Par date</span></div>
+      ${visible.length?visible.map(x=>expenseListRow(x.r,x.i)).join(''):'<div class="empty">Aucune dépense pour ces filtres.</div>'}
+    </section>`;
 
     $('#view').innerHTML = `<div class="stack exp-page">
       <div class="exp-toolbar">
@@ -1342,9 +1435,8 @@
         <div class="exp-progress-lbl">${paidPct}% réglé</div>
       </section>
 
-      <div class="exp-tabs">
-        <button class="exp-tab ${txView === 'due' ? 'active' : ''}" data-tx-view="due"><span class="tt">🕓 À payer (${dueCount})</span><span class="ts">Du plus proche au plus loin</span></button>
-        <button class="exp-tab ${txView === 'paid' ? 'active' : ''}" data-tx-view="paid"><span class="tt">✓ Payées (${paidCount})</span><span class="ts">Classées par date (récent)</span></button>
+      <div class="exp-tabs" role="group" aria-label="Filtrer les dépenses">
+        ${[['all','Toutes'],['due','À payer'],['paid','Payées']].map(([key,label])=>`<button type="button" class="exp-tab ${txView===key?'active':''}" data-tx-view="${key}" aria-pressed="${txView===key}">${label}</button>`).join('')}
       </div>
 
       <div class="exp-chips">
@@ -1357,6 +1449,7 @@
       ${listBlock}
     </div>`;
 
+    window.ORION_MASTER_EXPENSES?.mount?.($('#view'));
     if (txQuery) { const si = $('#txSearch'); if (si) { si.focus(); try { si.setSelectionRange(si.value.length, si.value.length); } catch (_) {} } }
   }
 
@@ -1375,12 +1468,12 @@
     const r = list[+idx]; if (!r) return;
     const tpl = templateOf(r);
     const cur = (r.customEmoji || (tpl && tpl.customEmoji) || '');
-    const br = brandOf(r.name, r.cat);
+    const br = type==='expense' ? expenseBrandOf(r.name, r.cat) : brandOf(r.name, r.cat);
     const preview = identityOf(r);
     const EMO = ['🍽️','🛒','🏠','⚡','💧','📱','🌐','🚗','🚆','❤️','🩺','🏦','🎒','🧸','🛡️','🎮','✈️','🎁','☕','💇','🥋','🍿','🐶','💊','🧾','✨'];
     openSheet('Identité visuelle', `
       <div class="idp-cur"><div class="brandmark ${preview.cls}" style="width:54px;height:54px;font-size:24px;border-radius:15px">${esc(preview.mark)}</div>
-        <div><b>${esc(r.name || 'Sans libellé')}</b><small>${br.matched ? 'Logo reconnu : ' + esc(br.label) : 'Catégorie : ' + esc(CATS[r.cat] || 'Autres')}</small></div></div>
+        <div><b>${esc(r.name || 'Sans libellé')}</b><small>${br.matched ? 'Repère reconnu : ' + esc(br.label) : 'Catégorie : ' + esc(CATS[r.cat] || 'Autres')}</small></div></div>
       ${cur ? `<button class="ghost" type="button" data-emoji-set="__auto__" data-etype="${type}" data-eidx="${idx}">↺ Revenir à l’automatique</button>` : ''}
       <div class="group-title">Choisir un emoji</div>
       <div class="idp-grid">${EMO.map(e => `<button type="button" class="idp-emo ${e === cur ? 'sel' : ''}" data-emoji-set="${e}" data-etype="${type}" data-eidx="${idx}">${e}</button>`).join('')}</div>
@@ -2741,22 +2834,60 @@
   /* ---------------------------------------------------------------------
      11. SHEETS (panneaux d'action)
      ------------------------------------------------------------------- */
-  let sheetReturnFocus=null;
-  function openSheet(title, html) { if(!$('#sheet').classList.contains('open'))sheetReturnFocus=document.activeElement;$('#sheet').inert=false;$('#sheet').setAttribute('aria-hidden','false'); $('#sheetTitle').textContent = title; $('#sheetBody').innerHTML = html; $('#overlay').classList.add('open'); $('#sheet').classList.add('open');requestAnimationFrame(()=>$('#sheetBody').querySelector('input:not([type=hidden]),select,textarea,button,a')?.focus()); }
-  function closeSheet() { $('#overlay').classList.remove('open');$('#sheet').classList.remove('open');$('#sheet').setAttribute('aria-hidden','true');$('#sheet').inert=true;if(sheetReturnFocus?.isConnected)sheetReturnFocus.focus(); }
+  let sheetReturnFocus = null, sheetFocusFrame = 0;
+  const sheetControlSelector = 'button,input:not([type=hidden]),select,textarea,a[href],[tabindex],[contenteditable=true]';
+  function isSheetFocusable(el) {
+    return el instanceof HTMLElement && el.isConnected && el.tabIndex >= 0 &&
+      !el.matches(':disabled') && !el.closest('[inert]') &&
+      el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+  }
+  function openSheet(title, html) {
+    const sheet = $('#sheet'), body = $('#sheetBody');
+    if (!sheet.classList.contains('open')) {
+      const active = document.activeElement;
+      sheetReturnFocus = active !== document.body && !sheet.contains(active) && isSheetFocusable(active) ? active : null;
+    }
+    sheet.inert = false;
+    sheet.setAttribute('aria-hidden', 'false');
+    $('#sheetTitle').textContent = title;
+    body.innerHTML = html;
+    $('#overlay').classList.add('open');
+    sheet.classList.add('open');
+    cancelAnimationFrame(sheetFocusFrame);
+    // Keep the existing initial input focus for forms; only use Close when there is no usable control.
+    sheetFocusFrame = requestAnimationFrame(() => {
+      if (!sheet.classList.contains('open')) return;
+      const first = [...body.querySelectorAll('input:not([type=hidden]),select,textarea,button,a')].find(isSheetFocusable);
+      (first || $('#sheetClose')).focus({preventScroll:true});
+      if (!sheet.contains(document.activeElement)) $('#sheetClose').focus({preventScroll:true});
+    });
+  }
+  function closeSheet() {
+    const sheet = $('#sheet'), opener = sheetReturnFocus;
+    sheetReturnFocus = null;
+    cancelAnimationFrame(sheetFocusFrame);
+    $('#overlay').classList.remove('open');
+    sheet.classList.remove('open');
+    sheet.setAttribute('aria-hidden', 'true');
+    sheet.inert = true;
+    if (isSheetFocusable(opener)) opener.focus({preventScroll:true});
+  }
 
   function txForm(type = 'expense', idx = '', install = false) {
     const r = idx === '' ? {} : monthObj()[type === 'income' ? 'income' : 'expenses'][+idx] || {};
     const tpl = r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null;
     const recur = install ? 'installments' : tpl?.installments ? 'installments' : tpl ? (num(tpl.interval) === 1 ? 'monthly' : num(tpl.interval) === 3 ? 'quarterly' : num(tpl.interval) === 6 ? 'semiannual' : num(tpl.interval) === 12 ? 'annual' : 'custom') : 'once';
-    const brand = brandOf(r.name || '', r.cat);
+    const draftIcons = [['🛒','Courses'],['🏠','Maison'],['🚗','Transport'],['🍽️','Repas'],['💚','Mon repère'],['✨','Étoile']];
+    const currentManual = r.customEmoji || tpl?.customEmoji || '';
     openSheet(idx === '' ? 'Ajouter une transaction' : 'Modifier la transaction', `<form class="form" id="txForm">
       <input type="hidden" name="type" value="${type}"><input type="hidden" name="idx" value="${idx}">
       <label>Type<select name="kind"><option value="expense" ${type === 'expense' ? 'selected' : idx!==''?'disabled':''}>Dépense</option><option value="income" ${type === 'income' ? 'selected' : idx!==''?'disabled':''}>Revenu</option></select></label>
       <label>Libellé<input name="name" id="txName" required value="${esc(r.name || '')}" autocomplete="off"></label>
-      ${brand.matched ? `<div class="brand-hint"><span class="brandmark ${brand.cls}">${esc(brand.mark)}</span> Reconnu : <b>${esc(brand.label)}</b></div>` : ''}
+      <div class="brand-hint orion-master-brand-hint" data-master-icon-hint role="status" hidden><span data-master-icon-preview aria-hidden="true"></span><span data-master-icon-note></span></div>
       <div class="two"><label>Montant (€)<input type="number" min="0" step="0.01" name="amount" required value="${num(r.amount) || ''}"></label><label>Date prévue<input type="date" name="date" value="${r.dueDate || iso(year,month,Math.min(new Date().getDate(),lastDayOfMonth(year,month)))}"></label></div>
-      <label>Catégorie<select name="cat">${(typeof r.cat === 'string' && r.cat && !Object.hasOwn(CATS,r.cat) ? [r.cat,...Object.keys(CATS)] : Object.keys(CATS)).map(k => `<option value="${esc(k)}" ${(r.cat || brand.suggestedCat) === k ? 'selected' : ''}>${esc(Object.hasOwn(CATS,k)?CATS[k]:k)}</option>`).join('')}</select></label>
+      <label>Catégorie<select name="cat">${(typeof r.cat === 'string' && r.cat && !Object.hasOwn(CATS,r.cat) ? [r.cat,...Object.keys(CATS)] : Object.keys(CATS)).map(k => `<option value="${esc(k)}" ${(r.cat || 'autres') === k ? 'selected' : ''}>${esc(Object.hasOwn(CATS,k)?CATS[k]:k)}</option>`).join('')}</select></label>
+      <button class="ghost orion-master-apply-category" type="button" data-master-category-suggest hidden></button>
+      <label data-master-manual-field>Icône de cette opération<select name="masterManualIcon" data-master-manual-icon><option value="">${currentManual?'Conserver mon icône':'Icône automatique'}</option>${draftIcons.map(([icon,label])=>`<option value="${esc(icon)}">${esc(icon)} · ${esc(label)}</option>`).join('')}</select></label>
       <label>Récurrence<select name="recur">
         <option value="once" ${recur === 'once' ? 'selected' : ''}>Ponctuelle</option>
         <option value="monthly" ${recur === 'monthly' ? 'selected' : ''}>Mensuelle</option>
@@ -2774,6 +2905,34 @@
       ${idx !== '' && type === 'expense' ? `<button type="button" class="ghost" data-whatif-remove="${idx}">Et si je supprimais cette dépense ?</button>` : ''}
       ${idx !== '' ? '<button type="button" class="ghost danger" data-delete-tx>Supprimer</button>' : ''}
     </form>`);
+    const form = $('#txForm');
+    if (!form) return;
+    const libelle=form.elements.namedItem('name'), kind=form.elements.namedItem('kind'), cat=form.elements.namedItem('cat');
+    const manual=form.elements.namedItem('masterManualIcon'), field=form.querySelector('[data-master-manual-field]');
+    const hint=form.querySelector('[data-master-icon-hint]'), badge=form.querySelector('[data-master-icon-preview]');
+    const note=form.querySelector('[data-master-icon-note]'), propose=form.querySelector('[data-master-category-suggest]');
+    function refreshIdentity(){
+      const isExpense=kind.value==='expense';
+      const br=isExpense?expenseBrandOf(libelle.value,cat.value):null;
+      const saved=manual.value||currentManual;
+      field.hidden=!isExpense;manual.disabled=!isExpense;
+      hint.hidden=!isExpense||(!saved&&!libelle.value.trim());
+      if (!hint.hidden) {
+        badge.className='brandmark '+(saved?'brand-generic':br.cls);
+        badge.textContent=saved||br.mark;
+        note.textContent=saved?'Icône choisie manuellement'+(br?.matched?' · repère reconnu : '+br.label:''):br.matched?'Repère reconnu : '+br.label:'Icône de la catégorie : '+(Object.hasOwn(CATS,cat.value)?CATS[cat.value]:'Autres');
+      }
+      propose.hidden=!isExpense||!br?.matched||!Object.hasOwn(CATS,br.suggestedCat)||cat.value===br.suggestedCat;
+      propose.textContent=propose.hidden?'':'Appliquer la catégorie : '+CATS[br.suggestedCat];
+    }
+    libelle.addEventListener('input',refreshIdentity);
+    for (const control of [kind,cat,manual])control.addEventListener('change',refreshIdentity);
+    propose.addEventListener('click',()=>{
+      const br=expenseBrandOf(libelle.value,cat.value);
+      if (kind.value==='expense'&&br.matched&&Object.hasOwn(CATS,br.suggestedCat))cat.value=br.suggestedCat;
+      refreshIdentity();
+    });
+    refreshIdentity();
   }
 
   function whatIfRemoveSheet(idx) {
@@ -2938,11 +3097,13 @@
     if(!name || !Number.isFinite(amount) || amount<0)throw Error('Saisis un libellé et un montant positif. Un remboursement se saisit comme revenu.');
     if(date.slice(0,7)!==key())throw Error('La date doit appartenir au mois affiché. Change de période ou utilise Reporter.');
     const cat=fd.get('cat'),paid=fd.get('paid')==='on',recur=fd.get('recur'),scope=fd.get('scope')||'all';
+    const manualIcon=type==='expense'&&fd.get('masterManualIcon')?Core.validateIcon(fd.get('masterManualIcon')):'';
     const count=Math.max(2,Math.round(num(fd.get('count')))||2),customInterval=Math.max(1,Math.round(num(fd.get('interval')))||1);
     const mo=monthObj(),field=type==='income'?'income':'expenses',list=mo[field];
     const row=idx!==''?list[+idx]:{};if(!row)throw Error('Opération introuvable.');
     const tpl=row.templateId?(budget.recurringTemplates||[]).find(t=>t.id===row.templateId):null;
     Object.assign(row,{name,amount:Core.money(amount),cat,paid,paidDate:paid?(row.paidDate||today()):'',dueDate:date});
+    if (manualIcon) row.customEmoji=manualIcon;
     if(idx==='')list.push(row);
     if(recur==='once') {
       if(tpl){tpl.skipMonths=tpl.skipMonths||[];if(!tpl.skipMonths.includes(key()))tpl.skipMonths.push(key());delete row.templateId;delete row.recurring;}
@@ -2951,7 +3112,7 @@
       if(!interval)throw Error('Récurrence invalide.');
       let installments=recur==='installments'?count:0;
       const values={kind:type,name,amount:Core.money(amount),cat,freq:'everyN',interval,installments,dueDay:+date.slice(-2)};
-      if(!tpl){const created={id:uid('tpl'),startDate:date,auto:false,skipMonths:[],overrides:{},...values};budget.recurringTemplates.push(created);row.templateId=created.id;row.recurring=true;}
+      if(!tpl){const created={id:uid('tpl'),startDate:date,auto:false,skipMonths:[],overrides:{},...values};if(manualIcon)created.customEmoji=manualIcon;budget.recurringTemplates.push(created);row.templateId=created.id;row.recurring=true;}
       else if(scope==='only'){tpl.overrides[key()]={name,amount:Core.money(amount),cat,dueDay:+date.slice(-2)};}
       else if(scope==='following'){
         if(recur==='installments' && count===num(tpl.installments)){const occ=occurrenceIndex({...tpl,endDate:null},key());values.installments=Math.max(1,count-(occ||0));}
@@ -2992,9 +3153,8 @@
     const tog = e.target.closest('[data-toggle]');
     if (tog) { const arr = tog.dataset.toggle === 'income' ? monthObj().income : monthObj().expenses; const iidx = +tog.dataset.index; const item = arr[iidx]; if (item) { const kind = tog.dataset.toggle; item.paid = !item.paid; item.paidDate = item.paid ? today() : ''; const wasPaid = item.paid; saveBudget(); render(); toast(wasPaid ? (kind === 'income' ? '✓ Marqué reçu' : '✓ Marqué payé') : 'Repassé en prévu', () => { const a2 = kind === 'income' ? monthObj().income : monthObj().expenses; const it2 = a2[iidx]; if (it2) { it2.paid = !it2.paid; it2.paidDate = it2.paid ? today() : ''; saveBudget(); render(); } }); } return; }
 
-    const txv = e.target.closest('[data-tx-view]'); if (txv) { const v = txv.dataset.txView; txView = (v === 'paid') ? 'paid' : (v === 'all' ? 'due' : v); if (v === 'all') txQuick = 'all'; if (page !== 'transactions') { page = 'transactions'; } render(); return; }
+    const txv = e.target.closest('[data-tx-view]'); if (txv) { const v = txv.dataset.txView; txView = ['all','due','paid'].includes(v)?v:'all'; if (v !== 'due') txQuick = 'all'; if (page !== 'transactions') { page = 'transactions'; } render(); return; }
     const txq = e.target.closest('[data-tx-quick]'); if (txq) { txQuick = txq.dataset.txQuick; render(); return; }
-    if (e.target.closest('[data-tx-paidtoggle]')) { txPaidOpen = !txPaidOpen; render(); return; }
     const eem = e.target.closest('[data-edit-emoji]'); if (eem) return identityPicker(eem.dataset.editEmoji, eem.dataset.index);
     const est = e.target.closest('[data-emoji-set]'); if (est) { const v = est.dataset.emojiSet; return setExpenseEmoji(est.dataset.etype, est.dataset.eidx, v === '__auto__' ? '' : v); }
     const rpt = e.target.closest('[data-report-tx]'); if (rpt) return reportSheet(rpt.dataset.reportTx);
@@ -3111,7 +3271,18 @@
   $('#periodBtn').addEventListener('click', guard(() => openSheet('Choisir la période', `<form class="form" id="periodForm"><label>Mois<select name="month">${ML.map((x, i) => `<option value="${i}" ${i === month ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>Année<input name="year" type="number" min="1900" max="2200" value="${year}"></label><button class="action">Afficher</button></form>`)));
   $('#sheetClose').onclick = closeSheet;
   $('#overlay').onclick = closeSheet;
-  document.addEventListener('keydown',e=>{if(!$('#sheet').classList.contains('open'))return;if(e.key==='Escape'){e.preventDefault();closeSheet();return;}if(e.key==='Tab'){const all=[...$('#sheet').querySelectorAll('button,input:not([type=hidden]),select,textarea,a')].filter(x=>!x.disabled&&x.getClientRects().length);const first=all[0],last=all[all.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}});
+  document.addEventListener('keydown', e => {
+    const sheet = $('#sheet');
+    if (!sheet.classList.contains('open')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeSheet(); return; }
+    if (e.key !== 'Tab') return;
+    const all = [...sheet.querySelectorAll(sheetControlSelector)].filter(isSheetFocusable);
+    const first = all[0], last = all[all.length - 1], active = document.activeElement;
+    if (!all.includes(active) || (e.shiftKey ? active === first : active === last)) {
+      e.preventDefault();
+      ((e.shiftKey ? last : first) || $('#sheetClose')).focus({preventScroll:true});
+    }
+  });
 
   document.addEventListener('input', e => {
     if (e.target.id === 'whatifSavingsInput') { $('#whatifSavingsResult').innerHTML = whatIfSavingsText(num(e.target.value)); }
@@ -3122,7 +3293,6 @@
       $('#whatifStratResult').innerHTML = whatIfStrategyBlock(stratWhatIfDelta, strategyCalc(rate));
     }
     if (e.target.id === 'txSearch') { txQuery = e.target.value; renderTransactions(); return; }
-    if (e.target.id === 'txName') { const brandHint = document.querySelector('.brand-hint'); const b = brandOf(e.target.value, $('#txForm')?.cat?.value); if (brandHint) { if (b.matched) { brandHint.innerHTML = `<span class="brandmark ${b.cls}">${esc(b.mark)}</span> Reconnu : <b>${esc(b.label)}</b>`; brandHint.style.display = ''; } else brandHint.style.display = 'none'; } }
   });
 
   document.addEventListener('submit', guard(async e => {
@@ -3226,13 +3396,21 @@
 
   // Swipe tactile léger sur une ligne de dépense (raccourci ; toutes les actions
   // restent accessibles via la fiche). Gauche = payer/annuler, droite = reporter.
-  let _swX = null, _swY = null, _swEl = null;
-  document.addEventListener('touchstart', e => { const row = e.target.closest && e.target.closest('.exp-row[data-swipe]'); if (!row) { _swEl = null; return; } const t = e.touches[0]; _swX = t.clientX; _swY = t.clientY; _swEl = row; }, { passive: true });
+  let rowSwipe = null;
+  document.addEventListener('touchstart', e => {
+    rowSwipe = null;
+    if (e.touches.length !== 1) return;
+    const row = e.target.closest?.('.exp-row[data-swipe]'), t = e.touches[0];
+    if (row) rowSwipe = {row, identifier:t.identifier, x:t.clientX, y:t.clientY};
+  }, {passive:true});
+  document.addEventListener('touchcancel', () => { rowSwipe = null; }, {passive:true});
   document.addEventListener('touchend', guard(e => {
-    if (_swEl == null || _swX == null) return;
-    const t = e.changedTouches[0]; const dx = t.clientX - _swX, dy = t.clientY - _swY;
-    const row = _swEl; _swEl = null; _swX = null;
-    if (Math.abs(dx) < 55 || Math.abs(dy) > 40) return; // pas un swipe horizontal net
+    const swipe = rowSwipe; rowSwipe = null;
+    if (!swipe?.row.isConnected || e.touches.length || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0], row = swipe.row;
+    if (t.identifier !== swipe.identifier) return;
+    const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+    if (Math.abs(dx) < 55 || Math.abs(dy) > 40) return;
     const idx = row.dataset.swipe; const item = monthObj().expenses[+idx]; if (!item) return;
     if (dx < 0) { // gauche → payer / dépayer
       const iidx = +idx; item.paid = !item.paid; item.paidDate = item.paid ? today() : ''; const wp = item.paid; saveBudget(); render();

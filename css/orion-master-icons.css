@@ -1,0 +1,31 @@
+/* Monogrammes internes : pas de marque graphique ni de ressource distante. */
+.brandmark.orion-expense-monogram{
+  color:var(--orion-mono-tone,#175146);background:var(--orion-mono-bg,#e3f3ec);
+  border:1px solid color-mix(in srgb,var(--orion-mono-tone,#175146) 16%,transparent);
+  font-family:inherit;font-weight:800;line-height:1;letter-spacing:.015em;
+}
+.orion-mono-entertainment{--orion-mono-tone:#593477;--orion-mono-bg:#f4edf8}
+.orion-mono-communications{--orion-mono-tone:#245281;--orion-mono-bg:#e9f1fb}
+.orion-mono-food{--orion-mono-tone:#266046;--orion-mono-bg:#e6f3e9}
+.orion-mono-mobility{--orion-mono-tone:#24506e;--orion-mono-bg:#e7f4f7}
+.orion-mono-home{--orion-mono-tone:#754b19;--orion-mono-bg:#faf0df}
+.orion-mono-shopping{--orion-mono-tone:#75405d;--orion-mono-bg:#faedf3}
+.orion-master-brand-hint{display:flex;align-items:center;gap:.6rem;min-width:0}
+.orion-master-brand-hint[hidden]{display:none}
+.orion-master-brand-hint .brandmark{flex:0 0 36px;width:36px;height:36px}
+.orion-master-brand-hint span:last-child{min-width:0;overflow-wrap:anywhere}
+#txForm .orion-master-apply-category{justify-self:start;min-height:44px;text-align:left}
+#txForm .orion-master-apply-category[hidden]{display:none}
+
+.orion-mono-netflix{--orion-mono-tone:#ff4c58;--orion-mono-bg:#151515}
+.orion-mono-spotify{--orion-mono-tone:#07543D;--orion-mono-bg:#BCE9D0}
+.orion-mono-free{--orion-mono-tone:#B52D3A;--orion-mono-bg:#FBEAEC}
+
+/* Icônes sémantiques dessinées localement, sans image ni logo téléchargé. */
+.master-expenses .exp-logo svg {inline-size:58%;block-size:58%;flex:none;}
+.master-expenses .orion-mono-home:not(.orion-mono-free),
+.master-expenses .orion-mono-entertainment:not(.orion-mono-netflix) {
+  --orion-mono-tone:#087454;--orion-mono-bg:#E9F3ED;
+}
+.master-expenses .orion-mono-spotify {--orion-mono-tone:#082821;--orion-mono-bg:#1ED760;}
+.master-expenses .orion-mono-free {letter-spacing:-.07em;font-weight:850;}

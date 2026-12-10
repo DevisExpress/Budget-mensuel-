@@ -1,0 +1,249 @@
+/* ORION A3 Design Master · structure commune et dépenses réelles */
+:root {
+  --master-brand:#07543D;
+  --master-finance-card:#096348;
+  --master-accent:#087454;
+  --master-bg:#EDF5F1;
+  --master-white:#FFFFFF;
+  --master-ink:#143B2E;
+  --master-muted:#65776E;
+  --master-red:#B52D3A;
+  --master-warning:#A36B19;
+  --master-line:#dce9e1;
+  --master-radius:16px;
+}
+body:has(#app){background:var(--master-bg);color:var(--master-ink);}
+#app{
+  --a3-dark:var(--master-brand);--a3-green:var(--master-accent);--a3-pale:var(--master-bg);
+  --a3-secondary:var(--master-muted);--a3-line:var(--master-line);
+  background:var(--master-bg);color:var(--master-ink);
+}
+#app > .top.orion-master-top,#app:has(.op-dashboard) > .top.orion-master-top {
+  display:grid;gap:2px;position:relative;top:auto;
+  align-items:normal;justify-content:stretch;
+  padding:calc(env(safe-area-inset-top) + 6px) 12px 3px;
+  background:var(--master-bg);border:0;backdrop-filter:none;
+}
+#app .top.orion-master-top > .master-brand-row{
+  width:min(100%,560px);margin-inline:auto;
+  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;
+  align-items:center;gap:4px;
+}
+.master-brand{
+  min-width:0;display:flex;align-items:center;justify-content:center;gap:8px;
+  color:var(--master-brand);
+}
+.master-brand .master-orbit{inline-size:clamp(28px,9vw,39px);block-size:auto;flex:none;color:var(--master-accent);}
+.master-wordmark{display:grid;line-height:1.02;letter-spacing:-.015em;}
+.master-wordmark strong{font-size:clamp(24px,7vw,32px);font-weight:850;letter-spacing:.02em;}
+.master-wordmark span{font-size:clamp(15px,4.25vw,21px);font-weight:770;font-style:italic;}
+#app .top.orion-master-top .master-top-control{
+  display:grid;place-items:center;position:relative;inline-size:44px;block-size:44px;
+  padding:0;border:0;border-radius:50%;background:transparent;color:var(--master-brand);
+}
+.master-top-control .master-icon{inline-size:22px;block-size:22px;}
+#app .master-tagline{
+  margin:2px 0 0;text-align:center;color:#53675e;line-height:1.2;
+  font-size:clamp(11px,3.4vw,14px);font-weight:660;
+}
+#app .top.orion-master-top > .master-page-row {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  gap:3px 8px;min-width:0;margin-top:3px;
+}
+#app .top.orion-master-top .master-page-row h1{
+  margin:0;font-size:clamp(17px,5.8vw,25px);letter-spacing:-.033em;color:var(--master-ink);
+}
+#app .top.orion-master-top .period-pill{
+  border:1px solid var(--master-line);background:var(--master-white);
+  min-height:44px;padding:4px 9px;line-height:1.15;border-radius:100px;
+  color:var(--master-brand);font-weight:730;
+}
+#app #view,#app:has(.op-dashboard) #view{
+  background:var(--master-bg);
+  padding-top:5px;
+  padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 16px);
+}
+#app #view .card{
+  background-color:var(--master-white);border-radius:var(--master-radius);
+  border-color:var(--master-line);box-shadow:none;
+}
+#app .nav,#app:has(.home-main) .nav{
+  max-width:min(1060px,calc(100vw - 6px));width:calc(100% - 6px);
+  padding-inline:1px;border:1px solid var(--master-line);border-radius:16px 16px 0 0;
+  background:var(--master-white);
+}
+#app .nav button{
+  background:transparent;gap:4px;padding:2px 0;color:var(--master-muted);
+}
+#app .nav button .master-icon{width:20px;height:20px;flex:none;}
+#app .nav button.active{
+  color:var(--master-accent);background:#dfede5;border-radius:12px;
+}
+#app .nav button.active::before{content:none;}
+#app .nav small{
+  font-size:clamp(8.5px,2.4vw,11px);font-weight:720;line-height:1.2;
+  max-width:100%;overflow:visible;text-overflow:clip;white-space:nowrap;
+}
+#app :where(.master-menu,.master-top-control,.master-expenses button,.master-expense-more summary):focus-visible{
+  outline:2px solid var(--master-accent);outline-offset:2px;
+}
+
+/* Fidélité IMG_9803/9804 : total en aplat, filtres purs, une seule carte de lignes. */
+#app:has(.master-expenses) > .top.orion-master-top{padding:calc(env(safe-area-inset-top) + 10px) 11px 0;gap:3px;}
+#app:has(.master-expenses) .master-tagline{margin-top:6px;}
+#app:has(.master-expenses) .master-page-row{margin-top:8px;}
+#app:has(.master-expenses) .master-page-row h1{font-size:clamp(20px,5.8vw,27px);font-weight:820;}
+#app:has(.master-expenses) .top.orion-master-top .period-pill{
+  padding:0;min-height:44px;background:transparent;border:0;
+  color:#52635b;font-size:clamp(11px,3.9vw,13px);font-weight:690;
+}
+#app #view .master-expenses{gap:8px;}
+#app #view .master-expenses .master-expense-hero{
+  grid-column:1/-1;display:grid;gap:8px;padding:14px 15px 15px;min-height:175px;
+  border:0;border-radius:19px;background:var(--master-finance-card);color:#fff;box-shadow:none;
+}
+.master-expense-hero .m{
+  display:grid;gap:3px;justify-items:start;align-content:start;min-width:0;
+  text-align:start;box-shadow:none;border:0;background:transparent;color:inherit;padding:0;
+}
+.master-expense-hero .m small{
+  color:#c8e6d9;font-weight:680;font-size:clamp(13px,4vw,16px);line-height:1.19;
+}
+.master-expense-hero .m b{
+  color:#fff;font-size:clamp(21px,6.1vw,28px);font-weight:830;line-height:1.09;
+  letter-spacing:-.025em;overflow-wrap:anywhere;
+}
+.master-expense-hero .m.master-expense-total{gap:6px;}
+.master-expense-hero .m.master-expense-total b{font-size:clamp(30px,9vw,42px);font-weight:840;}
+.master-expense-hero .u{display:none;}
+.master-expense-hero .exp-progress{
+  height:7px;margin:2px 0 0;border-radius:100px;background:#3b7d6a;
+}
+.master-expense-hero .exp-progress span{background:#bfe6d3;}
+.master-expense-pair{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+}
+#app #view .master-expenses .exp-tabs{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+}
+#app #view .master-expenses .exp-tabs .exp-tab{
+  justify-self:start;display:grid;place-content:center;min-height:44px;
+  min-width:0;max-width:100%;padding:3px 12px;
+  border:0;border-radius:100px;background:transparent;box-shadow:none;
+}
+.master-expenses .exp-tab .tt{color:#52635b;font-size:clamp(12px,4vw,15px);font-weight:740;}
+#app #view .master-expenses .exp-tab.active{background:#e6ece8;}
+.master-expenses .exp-tab.active .tt{color:#111614;font-weight:820;}
+.master-expenses .exp-tab .ts{display:none;}
+#app #view .master-expenses .exp-list.card {
+  grid-column:1/-1;padding:10px 11px;
+  border:0;border-radius:18px;background:#fff;box-shadow:none;
+}
+#app #view .master-expenses .exp-lhead{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0;
+}
+#app #view .master-expenses .exp-lhead h2 {font-size:clamp(17px,5.2vw,22px);font-weight:820;color:#111614;}
+#app #view .master-expenses .exp-sort{
+  display:inline-flex;gap:6px;align-items:center;
+  padding:0;border:0;border-radius:0;background:none;color:#52635b;font-size:clamp(11px,3.6vw,13px);
+}
+.master-expenses .exp-sort svg{width:15px;height:15px;color:var(--master-accent);}
+#app #view .master-expenses .exp-row{
+  display:grid;grid-template-columns:44px minmax(0,1fr) minmax(66px,auto);
+  align-items:center;gap:8px;padding:9px 0;border-color:#ebf0ed;
+  min-height:88px;opacity:1;
+}
+#app #view .master-expenses .exp-list .exp-row:first-of-type{border-top:0;}
+#app #view .master-expenses .exp-logo{
+  box-sizing:border-box;width:44px;height:44px;border-radius:11px;
+}
+#app #view .master-expenses .exp-main b{
+  color:#111614;font-size:clamp(14px,4.5vw,18px);font-weight:820;
+  text-decoration:none;white-space:normal;line-height:1.17;overflow-wrap:anywhere;
+}
+#app #view .master-expenses :is(.exp-meta,.master-expense-meta) {
+  display:block;color:#52635b;font-size:12px;font-weight:640;line-height:1.24;
+  white-space:normal;margin-top:4px;overflow:visible;
+}
+#app #view .master-expenses .exp-meta .exp-date{color:inherit;font:inherit;white-space:nowrap;}
+#app #view .master-expenses :is(.exp-relative,.master-expense-status){
+  display:block;background:none;font-size:12px;line-height:1.23;font-weight:760;
+  color:#52665b;margin-top:3px;
+}
+#app #view .master-expenses [data-tone="red"].master-expense-status{color:#B52D3A;}
+#app #view .master-expenses [data-tone="amber"].master-expense-status{color:#895811;}
+#app #view .master-expenses [data-tone="green"].master-expense-status{color:#087454;}
+#app #view .master-expenses [data-tone="muted"].master-expense-status{color:#52665b;}
+#app #view .master-expenses .exp-right{display:grid;justify-items:end;align-items:start;gap:0;}
+#app #view .master-expenses .exp-right .exp-amt{
+  font-size:clamp(14px,4.4vw,18px);font-weight:840;
+  color:#111614;text-decoration:none;white-space:normal;overflow-wrap:anywhere;line-height:1.12;
+}
+#app #view .master-expenses .exp-right .exp-pay-check{
+  position:relative;display:grid;place-items:center;width:44px;height:44px;background:none;
+  box-shadow:none;border:0;border-radius:50%;padding:0;margin:0 -8px -3px 0;
+  color:transparent;
+}
+.master-expenses .exp-pay-check::before{
+  content:"";width:18px;height:18px;border:1px solid #aebdb5;border-radius:50%;
+  display:block;
+}
+.master-expenses .exp-row.paid .exp-pay-check::before{
+  border-color:#151c19;background:#151c19;
+}
+.master-expenses .exp-pay-check > span{
+  position:absolute;inset:0;display:grid;place-items:center;
+  font-size:14px;font-weight:800;line-height:1;color:#fff;pointer-events:none;
+}
+
+#app #view .master-expenses .exp-chev,
+#app #view .master-expenses .exp-right .exp-paidlbl {display:none;}
+.master-expense-actions{display:grid;gap:5px;grid-column:1/-1;}
+#app #view .master-expenses .exp-add{
+  width:100%;min-height:47px;justify-content:center;gap:6px;
+  border-radius:15px;background:#07543D;color:#fff;box-shadow:none;
+}
+#app #view .master-expenses .exp-add b {font-size:14px;font-weight:780;}
+.master-expense-options{padding:0 10px;border:1px solid var(--master-line);border-radius:12px;background:var(--master-white);}
+.master-expense-options summary{
+  min-height:44px;display:flex;align-items:center;gap:6px;list-style:none;
+  font-size:12px;font-weight:740;color:var(--master-brand);cursor:pointer;
+}
+.master-expense-options summary::-webkit-details-marker{display:none;}
+.master-expense-options summary svg{width:16px;height:16px;color:var(--master-accent);}
+.master-expense-options summary:after{
+  content:"";margin-left:auto;inline-size:6px;block-size:6px;border:solid var(--master-accent);
+  border-width:0 1.5px 1.5px 0;transform:rotate(45deg);
+}
+.master-expense-options[open]{padding-bottom:8px;}
+.master-expense-options[open] summary:after{transform:rotate(225deg);}
+#app #view .master-expenses .exp-search{
+  min-height:44px;border-radius:11px;box-shadow:none;
+}
+.master-expenses .exp-search .si{display:grid;place-items:center;color:var(--master-accent);}
+.master-expenses .exp-search .si svg{width:17px;height:17px;}
+#app #view .master-expenses .exp-search input{font-size:16px;}
+#app #view .master-expense-options .exp-chips{
+  display:flex;flex-wrap:wrap;overflow:visible;margin:6px 0;gap:4px;
+}
+#app #view .master-expense-options .exp-chip{
+  min-height:44px;padding:4px 8px;box-shadow:none;justify-content:center;
+}
+#app #view .master-expense-options .master-expense-projection{
+  width:100%;padding:7px 9px;display:grid;gap:2px;justify-items:start;
+  background:var(--master-bg);color:var(--master-brand);border-radius:10px;
+}
+.master-expense-projection small,.master-expense-projection .u{font-size:11px;}
+.master-expense-projection b{font-size:17px;}
+@media(max-width:359px){
+  #app > .top.orion-master-top,#app:has(.op-dashboard) > .top.orion-master-top{padding-inline:8px;}
+  #app #view .master-expenses .exp-row{gap:5px;}
+  #app #view .master-expenses .exp-tabs .exp-tab{padding-inline:8px;}
+}
+.master-expenses .exp-logo svg{width:20px;height:20px;display:block;flex:none;}
+/* Les libellés de lignes partent au bord de l’icône, comme sur la référence. */
+#app #view .master-expenses .exp-main{text-align:left;padding-inline:0;min-width:0;}
+#app #view .master-expenses .exp-tabs{display:flex;justify-content:flex-start;gap:6px;}
+#app #view .master-expenses .exp-tabs .exp-tab {flex:0 0 auto;min-width:72px;}
+#app #view .master-expenses .exp-tab .tt{color:#52635b;font-size:clamp(12px,4vw,15px);font-weight:740;}
+#app #view .master-expenses .exp-tab.active .tt{color:#111614;font-weight:820;}
