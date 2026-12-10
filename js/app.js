@@ -335,47 +335,6 @@
     return fake;
   }
 
-  // Bilan A1: projection detached from the writable V7.3 recurrence engine.
-  function bilanV73() {
-    const now = today(), start = now.slice(0, 7), months = {};
-    const templates = budget.recurringTemplates || [];
-    const byId = new Map(templates.map(t => [t.id, t]));
-    for (let i = 0; i < 14; i++) {
-      const k = monthKeyAdd(start, i), stored = budget.monthlyData[k] || {};
-      const m = { ...stored, income: (stored.income || []).map(r => ({ ...r })), expenses: (stored.expenses || []).map(r => ({ ...r })) };
-      const seen = { income: new Set(m.income.map(r => r.templateId)), expenses: new Set(m.expenses.map(r => r.templateId)) };
-      for (const t of templates) {
-        const kind = t.kind === 'income' ? 'income' : 'expenses';
-        if (occurrenceIndex(t, k) == null || seen[kind].has(t.id)) continue;
-        const ov = t.overrides?.[k], day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
-        m[kind].push({name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: k + '-' + p2(day), templateId: t.id, projected: true});
-        seen[kind].add(t.id);
-      }
-      const eventKey = r => JSON.stringify([r.sourceType, r.sourceEventId, r.sourceOccurrenceDate]);
-      const desired = new Map(desiredCalendarExpensesForMonth(k).map(r => [eventKey(r), r]));
-      m.expenses = m.expenses.flatMap(r => {
-        if (!r.autoEventExpense) return [r];
-        const id = eventKey(r), current = desired.get(id);
-        desired.delete(id);
-        return r.paid ? [r] : current ? [{...r, ...current}] : [];
-      });
-      for (const r of desired.values()) m.expenses.push({...r, paid:false});
-      for (const r of m.expenses) {
-        const t = byId.get(r.templateId);
-        if (t && (t.freq === 'everyN' && num(t.interval) === 12 && !num(t.installments))) r.annual = true;
-        if (t?.linkedPocketId && !r.linkedPocketId) r.linkedPocketId = t.linkedPocketId;
-      }
-      months[k] = m;
-    }
-    const current = months[start], opening = current.meta?.openingBalance;
-    const confirmed = current.meta?.balanceConfirmed === true
-      && (typeof opening === 'number' || (typeof opening === 'string' && opening.trim() !== ''))
-      && Number.isFinite(Number(opening));
-    const pockets = extra.pockets || [], protectedPocket = securityPocket();
-    return {today:now, months, opening: confirmed ? Core.totals(current).current : null,
-      history:budget.monthlyData, reserves:pockets.map(p => ({...p, security:p.security || p === protectedPocket}))};
-  }
-
   function totals(m = monthObj()) { return Core.totals(m); }
 
   function catTotals(m = monthObj(), onlyPaid = true) {
@@ -863,7 +822,6 @@
       backups: renderBackups
     }[page] || renderHome;
     fn();
-    if (page === 'analysis') window.ORION_BILAN_V73?.mount($('#view .an-page'), bilanV73, CATS);
     updateBadge();
     // Navigating to a different screen must start at the top: without this, a scroll position
     // inherited from a longer previous page can land mid-content under the sticky header,
