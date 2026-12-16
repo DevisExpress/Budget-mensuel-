@@ -1,0 +1,26 @@
+/* ORION — Dépenses Premium V1.1 (LOT 02) — carte récapitulative. Scopé .dep-recap : n'affecte aucun autre onglet.
+   Distinction impérative avec l'« Argent disponible » de l'Accueil (carte émeraude) : ici carte BLANCHE « dépenses ». */
+.dep-recap{background:#fff;border-radius:24px;padding:16px;display:grid;gap:12px;color:#143B2E;font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+.dep-recap .dep-row{display:flex;align-items:center;gap:10px}
+.dep-glyph{background:#FBE9ED;color:#C65369;border-radius:12px;padding:10px;display:grid;place-items:center;flex-shrink:0}
+.dep-glyph svg{width:24px;height:24px}
+.dep-head h2{font-size:18px;margin:0;color:#143B2E}
+.dep-head small{color:#687A72;font-size:13px}
+.dep-total{font-size:32px;font-weight:750;font-variant-numeric:tabular-nums;color:#143B2E;letter-spacing:-.4px}
+.dep-sub{color:#687A72;margin:0;line-height:1.4;font-size:15px}
+.dep-bar{height:10px;border-radius:20px;overflow:hidden;display:flex;background:#D9AA58}
+.dep-bar span{display:block;height:100%;background:#15975E}
+.dep-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dep-tile{border-radius:16px;padding:12px;display:grid;gap:6px;min-width:0}
+.dep-tile.paid{background:#E7F4EC;color:#096348}
+.dep-tile.due{background:#FBF3E4;color:#A16C25}
+.dep-label{font-size:14px;font-weight:600}
+.dep-amount{font-size:clamp(17px,5vw,22px);font-weight:750;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dep-tile small{color:#687A72;font-size:13px}
+.dep-details summary{cursor:pointer;text-align:center;color:#687A72;font-size:14px;padding:5px;list-style:none}
+.dep-details summary::-webkit-details-marker{display:none}
+.dep-details[open] summary{margin-bottom:8px}
+.dep-explain{background:#F3F6F4;border-radius:12px;padding:12px;font-size:14px}
+.dep-line{display:flex;justify-content:space-between;gap:8px;margin:8px 0}
+.dep-explain hr{border:0;border-top:1px solid #E3EAE6;margin:8px 0}
+.dep-note{color:#687A72;display:block;margin-top:6px}

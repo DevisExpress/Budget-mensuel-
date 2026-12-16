@@ -1,0 +1,142 @@
+/* ORION — Planification Premium V1 (LOT 03). Scopé sous .pl-premium : n'affecte aucun autre onglet.
+   Palette validée : Dépenses #D65B72, Revenus #15975E, Crédits #D9AA58, Anniversaires #D94C86, Annuelles #8B82BF. */
+.pl-premium{display:grid;gap:12px;color:#143B2E;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:440px;margin:auto;padding:12px}
+.pl-premium h1{font-size:23px;margin:0}
+.pl-premium h2{font-size:17px;font-weight:650;margin:0}
+.pl-premium small{color:#526C61}
+
+/* couleurs par type */
+.pl-premium .c-dep{color:#D65B72}.pl-premium .c-rev{color:#15975E}.pl-premium .c-cred{color:#B9892F}.pl-premium .c-ann{color:#D94C86}.pl-premium .c-year{color:#7C73B5}
+.pl-premium .dot{display:inline-block;width:7px;height:7px;border-radius:50%}
+.pl-premium .dot.c-dep,.pl-premium .pl-chip-dot.c-dep{background:#D65B72}
+.pl-premium .dot.c-rev,.pl-premium .pl-chip-dot.c-rev{background:#15975E}
+.pl-premium .dot.c-cred,.pl-premium .pl-chip-dot.c-cred,.pl-premium .dot.blue{background:#D9AA58}
+.pl-premium .dot.c-ann,.pl-premium .pl-chip-dot.c-ann,.pl-premium .dot.pink{background:#D94C86}
+.pl-premium .dot.c-year,.pl-premium .pl-chip-dot.c-year,.pl-premium .dot.violet{background:#8B82BF}
+.pl-premium .dot.red{background:#D65B72}.pl-premium .dot.green{background:#15975E}
+
+/* 1. toolbar */
+.pl-top{display:flex;align-items:center;justify-content:space-between}
+.pl-addbtn{background:#087454;color:#fff;border:0;border-radius:12px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+
+/* 2. hero émeraude */
+.pl-hero{background:#096348;color:#fff;border-radius:22px;padding:16px;display:grid;gap:6px}
+.pl-hero-head{font-size:13px;color:#CFE8DC;font-weight:600}
+.pl-hero-amt{font-size:30px;font-weight:650;letter-spacing:-.6px}
+.pl-hero-sub{font-size:12px;color:#BFE0D0}
+.pl-hero-sep{height:1px;background:#ffffff26;margin:6px 0}
+.pl-hero-metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pl-hero-metrics small{display:block;color:#BFE0D0;font-size:11px}
+.pl-hero-metrics b{font-size:17px}
+
+/* cartes blanches */
+.pl-card{background:#fff;border-radius:18px;padding:14px;display:grid;gap:10px}
+.pl-cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pl-count{background:#EAF0ED;color:#526C61;border-radius:99px;padding:1px 9px;font-size:12px;font-weight:600}
+.pl-link{border:0;background:none;color:#087454;font:inherit;font-weight:600;cursor:pointer;padding:0}
+
+/* 3. calendrier */
+.pl-calhead{display:flex;align-items:center;justify-content:space-between}
+.pl-calhead b{font-size:15px}
+.pl-calhead button{border:0;background:#EAF0ED;border-radius:10px;width:32px;height:32px;cursor:pointer;color:#143B2E;font-size:16px}
+.pl-seg{display:flex;background:#EAF0ED;border-radius:12px;padding:3px;gap:3px}
+.pl-seg button{flex:1;border:0;background:transparent;border-radius:9px;padding:7px;font:inherit;font-size:13px;color:#526C61;cursor:pointer}
+.pl-seg button.active{background:#fff;color:#143B2E;font-weight:600;box-shadow:0 1px 3px #0001}
+.pl-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+.pl-grid .wk{font-size:10px;color:#9AA7A0;padding:2px 0}
+.pl-cell{aspect-ratio:1;border:0;background:#F5F9F7;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;color:#143B2E}
+.pl-cell .dn{font-size:12px;font-weight:600}
+.pl-cell.out{background:transparent;color:#C2CCC6}
+.pl-cell.today{outline:1.5px solid #087454}
+.pl-cell.sel{background:#096348;color:#fff}
+.pl-cell.sel .dn{color:#fff}
+.pl-cd{display:flex;gap:2px;height:7px}
+.pl-stripwrap{display:flex;align-items:center;gap:4px}
+.pl-nav{border:0;background:#EAF0ED;border-radius:10px;width:28px;height:44px;cursor:pointer;color:#143B2E}
+.pl-strip{flex:1;display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.pl-day{border:0;background:#F5F9F7;border-radius:12px;padding:6px 0;display:grid;gap:2px;justify-items:center;cursor:pointer;color:#143B2E}
+.pl-day .wd{font-size:9px;color:#9AA7A0}
+.pl-day .dn{font-size:14px;font-weight:650}
+.pl-day.sel{background:#096348;color:#fff}.pl-day.sel .wd{color:#CFE8DC}
+.pl-day.today{outline:1.5px solid #087454}
+.pl-day.out{opacity:.4}
+.pl-daydots{display:flex;gap:2px;height:7px}
+.pl-today{justify-self:start;border:0;background:#EAF5EF;color:#087454;border-radius:10px;padding:6px 12px;font:inherit;font-weight:600;cursor:pointer}
+.pl-chips{display:flex;flex-wrap:wrap;gap:6px}
+.pl-chip{border:1px solid #E5EDE8;background:#fff;border-radius:99px;padding:6px 12px;font:inherit;font-size:12px;color:#526C61;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.pl-chip.active{background:#DCECE3;color:#07543D;border-color:#DCECE3;font-weight:600}
+
+/* 4. événements de la période */
+.pl-ev{display:flex;align-items:center;gap:10px;padding:9px 0;border:0;background:none;width:100%;text-align:left;font:inherit;cursor:pointer}
+.pl-ev+.pl-ev{border-top:1px solid #E5EDE8}
+.pl-ev-ico{display:inline-grid;place-items:center;width:39px;height:39px;border-radius:12px;flex-shrink:0;font-size:18px;background:#E5F6ED}
+.pl-ev-ico.perso{background:#FCE7F0}
+.pl-ev-main{flex:1;min-width:0}
+.pl-ev-main b{display:block;font-weight:600}
+.pl-ev-date{display:block;font-weight:600;font-size:11px}
+.pl-ev-amt{white-space:nowrap;font-weight:650}
+.pl-empty{color:#526C61;font-size:13px;text-align:center;padding:10px 0}
+
+/* 5. prochaines échéances */
+.pl-due{display:flex;align-items:center;gap:10px;padding:8px 0;border:0;background:none;width:100%;text-align:left;font:inherit;cursor:pointer}
+.pl-due+.pl-due{border-top:1px solid #E5EDE8}
+.pl-due-date{display:inline-grid;place-items:center;min-width:52px;height:37px;padding:0 8px;border-radius:10px;background:#EAF0ED;color:#526C61;font-size:11px;font-weight:600;text-align:center;flex-shrink:0}
+.pl-due-main{flex:1;min-width:0}
+.pl-due-main b{display:block;font-weight:600}
+.pl-due-amt{white-space:nowrap;font-weight:650}
+
+/* 6. anticiper — reproduction fidèle du prototype */
+.pl-anticip{background:#E9F4EE;border-radius:20px;padding:16px;display:grid;gap:4px}
+.ant-title{font-size:22px;font-weight:700;color:#0E5234;margin:0}
+.ant-sub{font-size:13px;color:#6B7C73;margin-bottom:10px}
+.ant-card{background:#fff;border-radius:16px;padding:16px;display:grid;gap:12px}
+.ant-total-lbl{font-size:15px;color:#4E6359;font-weight:500}
+.ant-total{font-size:30px;font-weight:700;color:#0C5A3C;letter-spacing:-.5px;margin-top:-6px}
+.ant-subcards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ant-subcard{border-radius:14px;padding:12px;display:grid;gap:8px}
+.ant-subcard small{font-size:13px;color:#4E6359;font-weight:500;line-height:1.25}
+.ant-subcard b{font-size:24px;font-weight:700}
+.ant-subcard.spec{background:#E7F4EC}.ant-subcard.spec b{color:#096348}
+.ant-subcard.rest{background:#FBF3E4}.ant-subcard.rest b{color:#A9772B}
+.ant-bar{height:8px;border-radius:99px;background:#E0EBE4;overflow:hidden}
+.ant-bar span{display:block;height:100%;border-radius:99px;background:#56B895}
+.ant-list{display:grid}
+.ant-row{display:flex;align-items:center;gap:11px;padding:6px 0}
+.ant-ico{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:12px;background:#E6F4EC;flex-shrink:0}
+.ant-ico svg{width:22px;height:22px}
+.ant-row-main{flex:1;min-width:0}
+.ant-row-main b{display:block;font-size:18px;font-weight:650;color:#143B2E;line-height:1.2}
+.ant-row-main small{font-size:13px;color:#5B6B62;font-weight:500}
+.ant-row-amt{font-size:19px;font-weight:700;color:#0B0B0C;white-space:nowrap}
+.ant-sep{height:1px;background:#E8EEEA;margin:6px 0 2px}
+.ant-eq-lbl{font-size:15px;color:#4E6359;font-weight:500}
+.ant-eq{font-size:27px;font-weight:700;color:#096348;letter-spacing:-.4px;margin-top:-8px}
+.ant-note{font-size:13px;color:#6E7C74;font-weight:500;line-height:1.35}
+.ant-security{display:flex;gap:11px;align-items:flex-start;padding:12px 4px 2px}
+.ant-security-ic{flex-shrink:0;margin-top:2px}
+.ant-security-ic svg{width:22px;height:22px}
+.ant-security b{display:block;font-size:18px;font-weight:700;color:#15241C;letter-spacing:-.2px;margin-bottom:3px}
+.ant-security small{font-size:13px;color:#667569;font-weight:500;line-height:1.35}
+
+/* 7. conseil */
+.pl-advice{background:#DCEFE5}
+.pl-advice h2{color:#07543D}
+.pl-advice p{margin:0;font-size:13px}
+.pl-advice-cta{color:#087454;font-weight:600;margin-top:4px}
+
+@media(min-width:800px){.pl-premium{max-width:850px;grid-template-columns:1fr 1fr}.pl-top,.pl-hero,.pl-advice{grid-column:1/-1}}
+
+
+/* RC5 · Calendrier et listes Premium, actions natives conservées. */
+.pl-premium{gap:9px;padding:6px}
+.pl-premium .pl-top{justify-content:flex-end}
+.pl-premium .pl-card{padding:11px;gap:7px}
+.pl-premium .pl-addbtn,.pl-premium .pl-seg button,.pl-premium .pl-day,.pl-premium .pl-today,.pl-premium .pl-link{min-height:44px}
+.pl-premium .pl-calhead button{width:44px;height:44px}
+.pl-premium .pl-cell{aspect-ratio:auto;min-height:38px;padding:3px 0}
+.pl-premium .pl-cell.out{cursor:default}
+.pl-premium .pl-strip{grid-template-columns:repeat(7,minmax(0,1fr))}
+.pl-premium .pl-due{width:100%;min-height:44px;background:none;text-align:left;border:0;border-top:1px solid #E5EDE8;color:inherit;font:inherit;padding:8px 0}
+.pl-premium .pl-due:first-of-type{border-top:0}
+.pl-premium .pl-due-main{min-width:0}
+.pl-premium .pl-due-main b{overflow-wrap:anywhere}

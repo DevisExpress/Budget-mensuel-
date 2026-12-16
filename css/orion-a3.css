@@ -125,3 +125,15 @@
 #sheet .form .action { min-height:44px; background:#096642; }
 @media(max-width:520px) { #sheet .form :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]),select,textarea) { font-size:16px; } }
 @media(min-width:860px) { #sheet { width:min(560px,100% - 40px); } }
+
+/* Surfaces A3.1 hors des quatre écrans A3 préservés. */
+.a31-birthdays h2,.a31-installments h2 {font-size:1rem;margin:.2rem 0 .55rem;}
+.a31-birthdays .a31-birthday-row {width:100%;min-height:44px;text-align:left;justify-content:initial;}
+.a31-birthdays .a31-birthday-row .row-main {min-width:0;overflow-wrap:anywhere;flex:1;}
+.a31-envelope progress {width:100%;accent-color:#096348;}
+.a31-envelope .row {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;}
+.a31-recurrences h2 {font-size:1rem;margin:.2rem 0 .55rem;}
+.a31-installments .a31-installment-hero {background:#096348;color:white;}
+.a31-installment progress {width:100%;accent-color:#096348;}
+.a31-installment .row {display:flex;justify-content:space-between;gap:.45rem;flex-wrap:wrap;}
+.a31-installments summary {cursor:pointer;min-height:44px;padding:.65rem 0;}

@@ -117,3 +117,37 @@
   .gl-emo { width:38px; height:38px; flex-basis:38px; font-size:18px; }
   .gl-d-amt b { font-size:21px; }
 }
+
+/* A3.1 : comparaison des objectifs, indépendante de la valeur des cibles. */
+.gl-page .a31-goal-compare {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:.6rem;align-items:center;}
+.gl-page .a31-goal-compare span {overflow-wrap:anywhere;}
+.gl-page .a31-goal-compare progress {width:100%;accent-color:#096348;}
+
+/* LOT07 : styles bornés à Objectifs */
+.gl07-page .sec-head h1{font-size:1.45rem;margin:0}
+.gl07-page .sec-head .action{width:auto;min-height:44px}
+.gl07-hero{background:#096348;color:#fff;border-radius:20px;padding:16px;display:grid;gap:7px}
+.gl07-hero b{font-size:clamp(1.6rem,7vw,2.25rem);line-height:1.1}
+.gl07-hero progress{width:100%;accent-color:#c7ecd8;height:9px}
+.gl07-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.gl07-pair .card{display:grid;gap:4px;overflow-wrap:anywhere}
+.gl07-page nav.gl-tabs button,.gl07-history{min-height:44px}
+.gl07-history{text-align:left;white-space:normal}
+
+/* RC5 — présentation de la référence Objectifs r01. */
+#app:has(> #view > .gl07-page) > .top.orion-master-top > .master-page-row,
+#app:has(> #view > .rm-plus) > .top.orion-master-top > .master-page-row{display:none}
+.gl07-hero-meta{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:.84rem}
+.gl07-page nav.gl-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;border-radius:14px;background:#fff;padding:4px}
+.gl07-page nav.gl-tabs .gl-tab{padding:4px;font-size:.84rem;border-radius:11px}
+.gl07-page nav.gl-tabs .gl-tab[aria-pressed=true]{background:#096348;color:#fff}
+.gl07-page .gl-card{display:block;margin-bottom:9px}
+.gl07-project-main{display:flex;gap:10px;align-items:flex-start}
+.gl07-project-details{border-top:1px solid #e0eae4;margin-top:8px}
+.gl07-page summary{min-height:44px;align-content:center;color:#096348;cursor:pointer;font-weight:650}
+.gl07-detail-actions{display:flex;flex-wrap:wrap;gap:7px}
+.gl07-project-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:0 0 7px}
+.gl07-project-metrics div{padding:6px 8px;border-radius:10px;background:#eaf3ee;min-width:0}
+.gl07-project-metrics small,.gl07-project-metrics b{display:block;overflow-wrap:anywhere}
+.gl07-detail-actions button,.gl07-view-options button{min-height:44px}
+.gl07-note{color:#49675b;background:#eaf3ee;padding:9px 10px;border-radius:10px;font-size:.86rem}

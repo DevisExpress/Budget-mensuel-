@@ -82,18 +82,18 @@
     return item;
   }
 
-  function urgent(parent, result) {
+  function urgent(parent, result, input, context) {
     const {cash, reliability} = result.decisionSupport;
     const gap = cash.deepest90, first = cash.firstDeficit;
     const onlyExpected = result.known && !gap && cash.withoutIncome90 < 0;
-    const panel = add(parent, 'section', null, 'op-alert');
+    const panel = add(parent, 'section', null, 'op-alert op-situation');
     panel.id = 'op-priorite';
     panel.setAttribute('aria-labelledby', 'op-priorite-titre');
     panel.dataset.tone = gap ? 'danger' : !result.known || onlyExpected || reliability.excluded ? 'caution' : 'clear';
     const status=add(panel,'p',null,'op-alert-label');
     const glyph=svg(status,'svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false'});
     svg(glyph,'path',{d:gap||onlyExpected||!result.known||reliability.excluded ? 'M12 3 2 20h20L12 3Zm0 6v4m0 3v.1':'M20 6 9 17l-5-5'});
-    add(status,'span',gap ? 'Attention le '+date(gap.date,friendlyDateFormat) : 'À retenir');
+    add(status,'span','Ma situation financière');
     let title, message;
     if (gap) {
       title = compactMoney(gap.shortfall) + ' pourraient te manquer';
@@ -114,7 +114,7 @@
     heading.id = 'op-priorite-titre';
     const description=add(panel,'p',gap ? null : message);
     if (gap) {
-      description.append('Tes dépenses prévues risquent de dépasser l’argent disponible à cette date.');
+      description.append('Tes dépenses prévues risquent de dépasser l’argent disponible le '+date(gap.date,friendlyDateFormat)+'.');
       if (first?.date && first.date !== gap.date) {
         description.append(' Sous zéro dès le ');
         const earlier=add(description,'time',date(first.date,dayFormat));
@@ -123,6 +123,12 @@
         if (!earlier.textContent.endsWith('.')) description.append('.');
       }
       if (reliability.excluded) description.append(' Certaines opérations manquent.');
+    }
+    const kpis=add(panel,'div',null,'op-situation-funds');
+    for(const [label,value] of [['Argent disponible',result.known?input.opening:null],['Épargne de sécurité',context.reserve]]){
+      const cell=add(kpis,'div');
+      add(cell,'small',label);
+      add(cell,'strong',compactMoney(value));
     }
     if (gap || onlyExpected || !result.known || reliability.excluded) jump(panel, 'Voir les solutions', 'op-conseils');
   }
@@ -161,39 +167,73 @@
     }
   }
 
-  function indicators(parent, result) {
-    const wrapper=add(parent,'section',null,'op-section op-reperes');
-    wrapper.id='op-reperes';wrapper.setAttribute('aria-label','Tes quatre chiffres essentiels');
-    const grid = add(wrapper,'div',null,'op-kpis');
-    const {structure,provision12,cash} = result.decisionSupport;
-    const p30=result.projections.find(p=>p.days===30);
-    const gap=cash.deepest90;
-    const tiles = [
-      ['Reste après épargne', structure.status==='insufficient'?null:structure.margin, 'Sur le mois', 'wallet'],
-      ['Solde prévu à 30 jours', p30?.balance, 'Selon tes opérations prévues', 'calendar'],
-      ['Encore à mettre de côté', provision12.remaining, 'Pour les dépenses prévues sur 12 mois', 'reserve'],
-      ['Manque d’argent prévu', gap?.shortfall ?? (result.known?0:null), gap ? 'Le '+date(gap.date,dayFormat) : result.known?'Sur les opérations connues à 90 jours':'Solde à confirmer', 'alert']
+  function indicators(parent,input,result) {
+    const wrapper=section(parent,'op-reperes','Mon équilibre financier');
+    wrapper.classList.add('op-reperes');
+    const grid=add(wrapper,'div',null,'op-kpis');
+    const month=input.months[input.today.slice(0,7)]||{}, expenses=month.expenses||[], incomes=month.income||[];
+    const {structure}=result.decisionSupport;
+    const loanRows=expenses.filter(r=>r.cat==='credits');
+    const fixedRows=expenses.filter(r=>r.cat!=='credits'&&(r.templateId || r.recurring===true)&&r.annual!==true);
+    const sum=rows=>root.ORION_CORE.money(rows.reduce((a,r)=>a+Number(r.amount),0));
+    const tiles=[
+      ['Revenus prévus ce mois',incomes.length?result.bilan.income:null,incomes.length?compactMoney(result.bilan.paidIncome)+' reçus':'Aucun revenu renseigné','income'],
+      ['Charges permanentes',fixedRows.length?sum(fixedRows):null,'Récurrences du mois hors crédits et dépenses annuelles','wallet'],
+      ['Crédits du mois',loanRows.length?sum(loanRows):null,'Échéances et règlements inscrits au budget','calendar'],
+      ['Épargne mensuelle',Number.isFinite(month.savings?.planned)?month.savings.planned:month.savings?.fromAccount===true?structure.plannedSaving:null,'Engagement prévu, pas un versement','reserve']
     ];
-    const iconPaths = {
-      wallet:'M4 6h15v12H4z M4 8l12-3 M14 10h6v5h-6z',
-      income:'M12 4v13 M6 11l6 6 6-6 M4 21h16',
-      reserve:'M5 7h14v14H5z M4 7h16V4H4z M10 11h4',
-      calendar:'M4 6h16v14H4z M7 4v4 M17 4v4 M4 10h16 M8 14h2 M14 14h2',
-      alert:'M12 3l7 3v5c0 5-3 7-7 10-4-3-7-5-7-10V6z M12 8v5m0 3v.1'
-    };
+    const paths={income:'M12 3v13m-5-5 5 5 5-5M4 20h16',wallet:'M4 6h15v12H4z M14 10h6v5h-6z',calendar:'M4 6h16v14H4z M7 4v4 M17 4v4 M4 10h16',reserve:'M5 7h14v14H5z M4 7h16V4H4z M10 11h4'};
     for (const [label,value,hint,icon] of tiles) {
-      const item = add(grid,'article',null,'op-kpi');
-      if(icon==='alert'&&gap)item.dataset.tone='danger';
-      const symbol = svg(item,'svg',{class:'op-kpi-icon',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'});
-      svg(symbol,'path',{d:iconPaths[icon],fill:'none',stroke:'currentColor','stroke-width':1.5,'stroke-linecap':'round','stroke-linejoin':'round'});
-      add(item,'span',label,'op-kpi-label');
+      const item=add(grid,'article',null,'op-kpi');
+      const symbol=svg(item,'svg',{class:'op-kpi-icon',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'});
+      svg(symbol,'path',{d:paths[icon],fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round'});
+      add(item,'small',label,'op-kpi-label');
       add(item,'strong',compactMoney(value));
       add(item,'p',hint,'op-note');
     }
+    const remaining=section(parent,'op-reste','Mon reste pour vivre');
+    add(remaining,'strong',compactMoney(structure.status==='insufficient'?null:structure.margin),'op-reading');
+    add(remaining,'p','Revenus prévus après les dépenses et l’épargne prévue à débiter du compte ce mois-ci. Ce n’est pas ton solde bancaire.','op-note');
+  }
+
+  function changes(parent,context) {
+    const card=section(parent,'op-changements','Ce qui va changer');
+    const updates=(context.plans || []).slice().sort((a,b)=>a.end.localeCompare(b.end)).slice(0,3);
+    if(!updates.length) add(card,'p','Pas de baisse de mensualité vérifiable pour le moment.','op-note');
+    for(const entry of updates){
+      const list=card.querySelector('ul')||add(card,'ul',null,'op-list');
+      const note=entry.state==='confirmee'?'Confirmée · '+entry.end:
+        entry.state==='prevue'?'Prévue · '+entry.end:'Règlement à confirmer';
+      listRow(list,entry.name||'Baisse de mensualité',entry.state==='a-confirmer'?null:compactMoney(entry.amount/100)+'/mois',note);
+    }
+    context.appendPlan?.(card);
+  }
+
+  function protection(parent,context) {
+    const card=section(parent,'op-protection','Ma protection financière','Argent de côté en cas d’imprévu');
+    add(card,'strong',compactMoney(context.reserve),'op-reading');
+    const canCompare=Number.isFinite(context.reserve)&&positive(context.essentials)&&positive(context.targetMonths);
+    if(!canCompare){
+      add(card,'p','Renseigne une poche de sécurité et des dépenses essentielles pour estimer ta couverture.','op-note');
+      return;
+    }
+    const target=root.ORION_CORE.money(context.essentials*context.targetMonths);
+    if(!positive(target))return;
+    const bar=add(card,'progress',null,'op-reserve-progress');
+    bar.max=target; bar.value=Math.min(target,context.reserve);
+    bar.setAttribute('aria-label','Progression de la réserve de sécurité');
+    const tiles=add(card,'div',null,'op-kpis');
+    const cover=add(tiles,'div',null,'op-kpi');
+    const gap=add(tiles,'div',null,'op-kpi');
+    add(cover,'small','Couverture actuelle','op-kpi-label');
+    add(cover,'strong',new Intl.NumberFormat('fr-FR',{maximumFractionDigits:1}).format(context.reserve/context.essentials)+' mois');
+    add(gap,'small','Reste à constituer','op-kpi-label');
+    add(gap,'strong',compactMoney(Math.max(0,target-context.reserve)));
+    add(card,'small','Objectif estimé : '+compactMoney(target)+' pour '+context.targetMonths+' mois de dépenses essentielles renseignées.','op-note');
   }
 
   function forecast(parent, input, result, state) {
-    const card = section(parent,'op-previsions','Comment va évoluer ton argent ?');
+    const card = section(parent,'op-previsions','Mon avenir financier','Anticipe l’évolution de ton solde');
     card.classList.add('op-chart');
     const controls = add(card,'div',null,'op-horizons');
     controls.setAttribute('role','group');
@@ -247,8 +287,8 @@
       svg(plot,'line',{x1:x(0),x2:x(n),y1:y(0),y2:y(0),class:'op-chart-zero'});
       if (Number.isFinite(low) && high !== 0) svg(plot,'text',{x:42,y:y(high)+4,'text-anchor':'end',class:'op-chart-label'},axis.format(high)+' €');
       if (low !== 0) svg(plot,'text',{x:42,y:y(low)+4,'text-anchor':'end',class:'op-chart-label'},axis.format(low)+' €');
-      if (Math.abs(y(high)-y(0))>=14 && Math.abs(y(low)-y(0))>=14) svg(plot,'text',{x:42,y:y(0)+4,'text-anchor':'end',class:'op-chart-label'},'0 €');
-      svg(plot,'polygon',{points:x(0)+',148 '+points+' '+x(n)+',148',class:'op-chart-area'});
+      svg(plot,'text',{x:42,y:y(0)+4,'text-anchor':'end',class:'op-chart-label'},'0 €');
+      svg(plot,'polygon',{points:x(0)+','+y(0)+' '+points+' '+x(n)+','+y(0),class:'op-chart-area'});
       svg(plot,'polyline',{points,class:'op-chart-line'});
       if (floor) svg(plot,'circle',{cx:x(floor.day),cy:y(p.minimum),r:4.5,class:gap?'op-chart-marker':'op-chart-floor'});
       const guide=svg(plot,'line',{class:'op-chart-guide'});
@@ -304,7 +344,7 @@
   }
 
   function obligations(parent, input, result) {
-    const card=section(parent,'op-echeances','Mes prochaines dépenses importantes');
+    const card=section(parent,'op-echeances','Mes points de vigilance');
     const heading=card.querySelector('h3');
     const cal=svg(heading,'svg',{viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false',class:'op-heading-icon',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round'});
     svg(cal,'path',{d:'M4 6h16v14H4z M7 4v4 M17 4v4 M4 10h16'});
@@ -319,6 +359,7 @@
     const a=result.decisionSupport.provision12;
     const tracked=result.rendezvousAdvanced.slice(0,3);
     if (tracked.length) {
+      add(reserves,'h4','Dépenses annuelles à anticiper');
       const events=add(reserves,'ul',null,'op-list op-reserve-events');
       for (const event of tracked) {
         const row=add(events,'li',null,'op-reserve-event');
@@ -344,8 +385,7 @@
       add(reserves,'p','Aucune dépense annuelle avec réserve à afficher.', 'op-note');
     }
     const list=add(reserves,'ul',null,'op-list');
-    const total=listRow(list,'Total restant à prévoir',compactMoney(a.remaining));
-    total.classList.add('op-reserve-total');
+    if(a.due>0)listRow(list,'Total restant à prévoir sur 12 mois',compactMoney(a.remaining)).classList.add('op-reserve-total');
     if (positive(a.dueNow)) listRow(list,'À couvrir maintenant',money(a.dueNow));
     const lab=add(reserves,'div',null,'op-reserve-lab');
     if (positive(a.remaining)) {
@@ -365,11 +405,13 @@
     const extra=details(reserves,'Voir le détail par mois');
     add(extra,'p','Une même réserve n’est déduite qu’une fois. Ta réserve de sécurité n’est pas utilisée dans ce calcul.', 'op-note');
     const plan=add(extra,'ul',null,'op-list');
-    listRow(plan,'Total des dépenses prévues',money(a.due));
-    listRow(plan,'Déjà réservé pour ces dépenses',money(a.allocated));
-    for (const m of a.months) listRow(plan,date(m.from,dayFormat)+' – '+date(m.through,dayFormat),money(m.toSetAside),m.due>0 ? money(m.due)+' de dépenses prévues' : null);
+    if(a.due>0){
+      listRow(plan,'Total des dépenses annuelles datées',money(a.due));
+      listRow(plan,'Déjà réservé pour ces dépenses',money(a.allocated));
+      for (const m of a.months.filter(x=>x.due>0||x.toSetAside>0)) listRow(plan,date(m.from,dayFormat)+' – '+date(m.through,dayFormat),money(m.toSetAside),m.due>0 ? money(m.due)+' de dépenses prévues' : null);
+    }
     const other=details(card,'Voir les dépenses à payer');
-    if (!calendar.length) add(other,'p','Aucune dépense datée enregistrée sur les 90 prochains jours.', 'op-note');
+    if (!calendar.length) add(other,'p','Pas de dépense datée renseignée sur les 90 prochains jours.', 'op-note');
     else {
       const rows=add(other,'ul',null,'op-list');
       for (const row of calendar) listRow(rows,typeof row.name==='string' && row.name.trim()?row.name:'Dépense',money(Number(row.amount)),
@@ -429,7 +471,7 @@
     button(d,'Changer de mois',()=>document.getElementById('periodBtn')?.click());
   }
 
-  function mount(parent,snapshot,cats) {
+  function mount(parent,snapshot,cats,context={}) {
     if (!parent) return;
     const old=parent.querySelector('#orionBilanV73');
     if (old) old.remove();
@@ -437,10 +479,13 @@
     card.id='orionBilanV73';
     card.setAttribute('aria-label','ORION Intelligence');
     parent.insertBefore(card,parent.firstElementChild);
-    const state=chartState.get(snapshot)||{horizon:60,day:null,view:'bilan'};
+    const state=chartState.get(snapshot)||{horizon:30,day:null,view:'bilan'};
     chartState.set(snapshot,state);
     try {
       const input=snapshot(), result=root.ORION_INTELLIGENCE.advanced(input);
+      const title=add(card,'div',null,'op-bilan-heading');
+      add(title,'h2','Bilan intelligent');
+      add(title,'time',date(input.today,dayFormat)).dateTime=input.today;
       const tabs=add(card,'div',null,'op-view-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Vues ORION Intelligence');
       const definitions=[['bilan','Bilan'],['previsions','Prévisions'],['simuler','Simuler']];
       const buttons={}, panels={};
@@ -454,19 +499,27 @@
         panels[id]=panel;
       }
       const overview=panels.bilan, forecasts=panels.previsions, sim=panels.simuler;
-      score(overview,result);
-      urgent(overview,result);
-      indicators(overview,result);
+      urgent(overview,result,input,context);
+      indicators(overview,input,result);
       const chart=forecast(overview,input,result,state);
       const chartBefore=add(overview,'div',null,'op-chart-anchor');chartBefore.hidden=true;
+      const api=root.ORION_PREMIUM_DECISIONS;
+      const simBefore=add(overview,'div',null,'op-sim-anchor');simBefore.hidden=true;
+      const simulator=typeof api?.mountSimulator==='function'?api.mountSimulator(overview,input,result,cats):
+        typeof api?.mount==='function'?api.mount(overview,input,result,cats):
+        root.ORION_BILAN_A2?.mount?.(overview,input,result);
+      changes(overview,context);
+      protection(overview,context);
       const upcoming=obligations(overview,input,result);
       const upcomingBefore=add(overview,'div',null,'op-chart-anchor');upcomingBefore.hidden=true;
-      const api=root.ORION_PREMIUM_DECISIONS;
-      if (typeof api?.mountSimulator==='function') api.mountSimulator(sim,input,result,cats);
-      else if (typeof api?.mount==='function') api.mount(sim,input,result,cats);
-      else if (typeof root.ORION_BILAN_A2?.mount==='function') root.ORION_BILAN_A2.mount(sim,input,result);
       recommendations(overview,input,result,cats,()=>{activate('simuler');buttons.simuler.focus();});
-      if (typeof api?.mountAssistant==='function') api.mountAssistant(overview,input,result,cats);
+      if (typeof api?.mountAssistant==='function') {
+        const assistant=details(overview,'Poser une question à ORION');
+        assistant.id='op-assistant';
+        api.mountAssistant(assistant,input,result,cats);
+      }
+      const method=details(overview,'Comprendre ma santé financière');
+      score(method,result);
       technical(overview,result);
       function activate(id) {
         state.view=id;
@@ -475,6 +528,10 @@
           buttons[name].setAttribute('aria-selected',String(current));
           buttons[name].tabIndex=current?0:-1;
           panels[name].hidden=!current;
+        }
+        if(simulator?.nodeType===1){
+          if(id==='simuler')sim.append(simulator);
+          else if(simulator.parentNode!==overview)simBefore.after(simulator);
         }
         if (id==='previsions') {
           if (chart.parentNode!==forecasts) forecasts.append(chart,upcoming);

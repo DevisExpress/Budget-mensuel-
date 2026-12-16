@@ -247,3 +247,11 @@ body:has(#app){background:var(--master-bg);color:var(--master-ink);}
 #app #view .master-expenses .exp-tabs .exp-tab {flex:0 0 auto;min-width:72px;}
 #app #view .master-expenses .exp-tab .tt{color:#52635b;font-size:clamp(12px,4vw,15px);font-weight:740;}
 #app #view .master-expenses .exp-tab.active .tt{color:#111614;font-weight:820;}
+
+
+/* RC5 · Zones réservées à la barre d’une PWA installée. */
+#app .nav{height:calc(max(54px,var(--nav)) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom)}
+#app #view,#app:has(.op-dashboard) #view{padding-bottom:calc(max(54px,var(--nav)) + env(safe-area-inset-bottom) + 14px)}
+#app .nav button{min-height:44px}
+#app .nav small{font-size:clamp(8px,2.28vw,11px)}
+@media(max-width:360px){#app .nav button{gap:2px}#app .nav button .master-icon{width:18px;height:18px}}

@@ -137,3 +137,81 @@
 /* Pont visible Épargne ↔ Objectifs */
 .sv-goal-link{display:block;max-width:100%;padding:3px 0 1px;margin:1px 0 0;color:#2f6bd6;font-size:10.5px;font-weight:800;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sv-goal-none{display:block;color:var(--mut);font-size:9.5px;margin-top:1px}
+
+/* A3.1 : styles limités aux détails d’épargne. */
+.sv-page .a31-chart-details summary {cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700;color:#096348;}
+.sv-page .a31-chart-details .row {display:flex;justify-content:space-between;gap:.6rem;flex-wrap:wrap;}
+#app #view > .sv-master { padding:8px; background:#edf5f1; border-radius:18px; }
+.sv-master-hero { padding:14px; background:#096348; color:#fff; border-radius:18px; }
+.sv-master-hero small { display:block; color:#e2f4e9; }
+.sv-master-hero > b { display:block; margin:4px 0 10px; font-size:clamp(22px,7vw,34px); overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.sv-master-actions,.sv-master-views { display:grid; gap:4px; }
+.sv-master-actions { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.sv-master-views { grid-template-columns:repeat(4,minmax(0,1fr)); padding:4px; background:#fff; border:1px solid #dce9e2; border-radius:14px; }
+.sv-master-actions button,.sv-master-views button { min-width:0; min-height:44px; padding:4px 2px; color:#143b2e; font-size:clamp(10px,2.76vw,13px); overflow-wrap:anywhere; }
+.sv-master-actions button:disabled { opacity:.65; }
+.sv-master-actions + small { margin-top:8px; }
+.sv-master-views button[aria-pressed="true"] { background:#096348; color:#fff; border-radius:10px; font-weight:800; }
+@media(min-width:860px) {
+ #app #view > .sv-master > :is(.sv-master-hero,.sv-master-views) { grid-column:1/-1; }
+}
+
+/* Fidélité Épargne MASTER : répartition réelle et progression attestée. */
+.sv-master .sv-valid-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sv-master .sv-valid-grid>.plan{grid-column:1/-1}
+.sv-master .sv-valid-grid .sv-vk b,.sv-master-split>div{overflow-wrap:anywhere}
+.sv-master-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.sv-master-split>div{padding:6px 8px;border:1px solid rgba(255,255,255,.25);border-radius:9px}
+.sv-master-split strong{font-variant-numeric:tabular-nums;display:block;margin-top:3px}
+.sv-master-progress{margin:0 0 10px}
+.sv-master-progress progress{display:block;width:100%;accent-color:#096348}
+
+/* LOT06 RC5 : présentation uniquement, d’après les captures originales. */
+#app #view>.sv-master {padding:0;background:#edf5f1;color:#143b2e;gap:10px;--sv-green:#096348;--sv-red:#a14255;--sv-orange:#815913;}
+.sv-master .card {border-radius:15px;border:1px solid #e0eee7;box-shadow:none;}
+.sv-master h2{font-size:clamp(15px,4.25vw,19px);font-weight:750;line-height:1.22;margin:0;color:#143b2e;}
+.sv-master .sv-detail-card{display:grid;gap:9px;}
+.sv-master .sv-master-hero{background:#096348;border-radius:16px;padding:14px;color:#fff;}
+.sv-master .sv-master-hero>b{font-size:clamp(25px,7vw,32px);font-weight:750;line-height:1.1;}
+.sv-master .sv-master-split{border-top:1px solid #ffffff40;margin:10px 0 0;padding-top:9px;gap:8px;}
+.sv-master .sv-master-split>div{padding:0;border:0;}
+.sv-master .sv-master-actions,.sv-master .sv-master-views{gap:5px;}
+.sv-master .sv-master-actions button,.sv-master .sv-master-views button{display:grid;min-height:48px;place-content:center;justify-items:center;gap:4px;padding:4px 2px;overflow-wrap:normal;}
+.sv-master .sv-master-actions button{background:#fff;border:1px solid #dce9e2;border-radius:12px;}
+.sv-master .sv-hero-b,.sv-master .sv-primary-value{color:#096348;font-size:24px;font-weight:750;display:block;}
+.sv-master .sv-metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;}
+.sv-master .sv-metric{display:grid;gap:4px;background:#fff;border-radius:11px;padding:9px;overflow-wrap:anywhere;}
+.sv-master .sv-detail-card .sv-metric{background:#edf5f1;}
+.sv-master .sv-metric.good{background:#e7f4ec;color:#096348;}
+.sv-master .sv-metric.out{background:#fbe8eb;color:#962f43;}
+.sv-master .sv-metric.attention{background:#fbf3e4;color:#815913;}
+.sv-master .sv-note{margin:0;color:#41594e;font-size:12px;line-height:1.42;}
+.sv-master .sv-counsel{background:#e7f4ec;border-radius:12px;padding:11px;display:grid;gap:5px;}
+.sv-master .sv-pocket-grid{display:grid;gap:7px;}
+.sv-master .sv-pocket-card{display:grid;gap:4px;}
+.sv-master .sv-pocket-btn{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-height:44px;text-align:left;overflow-wrap:anywhere;}
+.sv-master .sv-pocket-btn small,.sv-master .row small{display:block;font-weight:400;color:#41594e;}
+.sv-master .sv-pocket-icon{display:grid;place-items:center;width:31px;height:31px;border-radius:8px;background:#e7f4ec;color:#096348;}
+.sv-master progress{width:100%;height:8px;accent-color:#096348;}
+.sv-master .sv-pocket-goal{justify-self:start;min-height:44px;text-align:left;}
+.sv-master .sv-flow-modes,.sv-master .sv-month-picks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;}
+.sv-master .sv-month-picks{grid-template-columns:repeat(6,minmax(0,1fr));}
+.sv-master .sv-flow-modes button,.sv-master .sv-month-picks button,.sv-master .sv-reg-year button,.sv-master .sv-modes button{min-height:44px;padding:4px;}
+.sv-master .sv-reg-year button{width:44px;}
+.sv-master .sv-month-picks button[aria-current=date],.sv-master .sv-flow-modes button[aria-pressed=true]{background:#096348;color:white;}
+.sv-master .sv-flow-deposit{fill:#70ac94;}.sv-master .sv-flow-withdraw{fill:#ad586a;}
+.sv-master .sv-capital-split{display:flex;align-items:center;gap:12px;}
+.sv-master .sv-donut{width:74px;aspect-ratio:1;flex:none;display:grid;place-items:center;border-radius:50%;background:conic-gradient(#096348 var(--sv-security),#a8cdbd 0);}
+.sv-master .sv-donut::before{content:"";width:62%;aspect-ratio:1;border-radius:50%;background:#fff;}
+.sv-master .sv-detail-card .row{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+.sv-master .sv-month-picks .ghost{font-size:10px;}
+.sv-master .sv-full .sec-head button{min-height:44px;}
+@media(min-width:650px){.sv-master .sv-pocket-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(min-width:860px){
+ #app #view>.sv-master>:is(.sv-master-actions,.sv-master-views,.sv-full,.sv-counsel){grid-column:1/-1;}
+}
+/* LOT06 : filtres lisibles, sans réinterpréter une correction. */
+.sv-journal-filters{display:flex;flex-wrap:wrap;gap:6px}
+.sv-journal-filters button{width:auto;min-height:44px;padding:6px 10px}
+.sv-journal-filters button[aria-pressed=true]{background:#096348;color:#fff;border-color:#096348}
+#hybridJournal select{display:block;width:100%;font:inherit;border:1px solid #c6dbcf;border-radius:10px;padding:8px;min-height:44px}

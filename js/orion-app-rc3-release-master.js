@@ -10,9 +10,23 @@
    ========================================================================= */
 (() => {
   'use strict';
+  if ((location.origin !== 'https://devisexpress.github.io' || !['/Budget-mensuel-/','/Budget-mensuel-/index.html'].includes(location.pathname))) {
+    const view=document.getElementById('view');
+    if(view)view.textContent='ORION est réservé à son adresse de production. Aucune donnée n’a été lue ni modifiée.';
+    return;
+  }
   const Core = window.ORION_CORE;
   try {
-  Core.recover(localStorage); Core.checkStored(localStorage);
+  const Hybrid = window.ORION_HYBRID_APP;
+  if (!Hybrid) throw Error('Adaptateur RC1 indisponible.');
+  const hybridProjection = Hybrid.projection();
+  const hybridRevision = hybridProjection?.revision;
+  const creditView = hybridProjection?.creditView || [];
+  const releasePlan = hybridProjection?.releasePlan;
+  const creditMap = new Map(creditView.map(x=>[x.templateId,x]));
+  const hybridReadOnly = !!Hybrid;
+  const RcRules=window.ORION_RC_RULES, RcGoals=window.ORION_RC_GOALS;
+  if (!hybridProjection) { if (!hybridReadOnly) Core.recover(localStorage); Core.checkStored(localStorage); }
 
   /* ---------------------------------------------------------------------
      0. CONSTANTES & UTILITAIRES
@@ -151,9 +165,10 @@
   }
 
   function loadBackups() { const b = safeParse(localStorage.getItem(KEY_BACKUPS), []); return Array.isArray(b) ? b : []; }
-  function saveBackups() { if (lastCommitted) stageState(); else Core.atomicWrite(localStorage, { [KEY_BACKUPS]: JSON.stringify(backups) }); }
+  function saveBackups() { if(hybridReadOnly) throw Error('Sauvegarde native indisponible dans cette copie.'); if (lastCommitted) stageState(); else Core.atomicWrite(localStorage, { [KEY_BACKUPS]: JSON.stringify(backups) }); }
 
   function snapshotNow(label, auto) {
+    if (hybridReadOnly) throw Error('Utilise la sauvegarde HYBRID V7 pour conserver le journal.');
     const data = {};
     ALL_DATA_KEYS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) data[k] = v; });
     backups.unshift({ id: uid('bk'), ts: new Date().toISOString(), label: label || 'Sauvegarde', auto: !!auto, data });
@@ -188,16 +203,16 @@
     return rawBudget;
   }
 
-  let backups = loadBackups();
-  let budget = runMigrations(loadBudget());
-  let extra = loadExtra();
-  let goals = loadGoals();
+  let backups = hybridProjection ? hybridProjection.backups : loadBackups();
+  let budget = hybridProjection ? hybridProjection.budget : hybridReadOnly ? loadBudget() : runMigrations(loadBudget());
+  let extra = hybridProjection ? hybridProjection.extra : loadExtra();
+  let goals = hybridProjection ? hybridProjection.goals : loadGoals();
   let year = Number.isInteger(budget.currentYear) ? budget.currentYear : new Date().getFullYear();
   let month = Number.isInteger(budget.currentMonth) ? budget.currentMonth : new Date().getMonth();
   let page = 'home';
   let lastRenderedPage = null; // used by render() to reset scroll only on real page changes
   let txFilter = 'all';
-  let legacyAnalysisOpen=false;
+  let analysisView='annual';
   let txView = 'all';       // 'all' | 'due' | 'paid'
   let txQuick = 'all';      // all | late | installments | recurring
   let txQuery = '';         // recherche live
@@ -210,6 +225,11 @@
   let anPeriod = 'month';   // month | 3m | 6m | year | 12m | all
   let anYear = null;        // année civile sélectionnée pour la vue "Année"
   let anHidden = {};        // séries masquées dans le graphique
+  let anMetric = 'Différence'; // Dépenses | Revenus | Différence
+  let anMode = 1;           // 0 = courbe cumulée, 1 = histogramme, 2 = circulaire
+  let anRange = 12;         // 1 | 6 | 12 mois
+  let anCompare = true;     // comparer à l'année précédente
+  let anDetailCats = false; // vue Catégories / Détail
   let anTip = null;         // index du point survolé/touché
   let planView = 'day';      // 'day' | 'week' | 'month'
   let planDay = null;        // jour sélectionné dans le mois affiché
@@ -238,7 +258,9 @@
     dirty = false; lastCommitted = stateCopy(); lastDisk=diskState();
     Bus.emit('budget:dataChanged', { source: 'commit' });
   }
-  function stageState() { dirty = true; if (!actionDepth) { try { commitState(); } catch (error) { if (lastCommitted) restoreState(lastCommitted); throw error; } } }
+  function stageState() {
+    if(hybridReadOnly) throw Error('Budget historique en lecture seule avec HYBRID. Utilise le journal pour les mouvements de poche.');
+    dirty = true; if (!actionDepth) { try { commitState(); } catch (error) { if (lastCommitted) restoreState(lastCommitted); throw error; } } }
   function saveBudget() { budget.currentYear = year; budget.currentMonth = month; budget.schema = SCHEMA_VERSION; stageState(); }
   function saveExtra() { stageState(); }
   function saveGoals() { stageState(); }
@@ -273,6 +295,7 @@
      2. MOTEUR DE RÉCURRENCE
      ------------------------------------------------------------------- */
   function occurrenceIndex(t, k) {
+    if(creditMap.has(t.id))return null;
     const sk = (t.startDate || '').slice(0, 7);
     if (!sk || k < sk) return null;
     if (t.endDate && k > (t.endDate || '').slice(0, 7)) return null;
@@ -282,6 +305,7 @@
     if (t.freq === 'everyN' && elapsed % interval !== 0) return null;
     const i = t.freq === 'everyN' ? elapsed / interval : elapsed;
     if (num(t.installments) > 0 && i >= num(t.installments)) return null;
+    if (hybridProjection && RcRules.paused(t,k)) return null;
     if (Array.isArray(t.skipMonths) && t.skipMonths.includes(k)) return null;
     return i;
   }
@@ -294,7 +318,7 @@
       const list = t.kind === 'income' ? mo.income : mo.expenses;
       if (list.some(r => r.templateId === t.id)) return;
       const ov = (t.overrides && t.overrides[k]) || null;
-      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
       const nr = {
         name: ov?.name || t.name,
         amount: num(ov ? ov.amount : t.amount),
@@ -318,6 +342,12 @@
   }
 
   function monthObj(k = key()) {
+    if (hybridReadOnly) {
+      const current = clone(budget.monthlyData[k] || {income:[],expenses:[],savings:{amount:0,paid:false,date:''},meta:{generated:true}});
+      fillMissingTemplates(current,k);
+      ensureCalendarExpensesForMonth(k,current);
+      return current;
+    }
     if (!budget.monthlyData[k]) budget.monthlyData[k] = { income: [], expenses: [], savings: { amount: 0, paid: false, date: '' }, meta: { generated: true } };
     generateTemplates(k);
     if (ensureCalendarExpensesForMonth(k)) saveBudget();
@@ -330,6 +360,12 @@
     if (saved) {
       const preview = { ...saved, income: [...saved.income], expenses: [...saved.expenses] };
       fillMissingTemplates(preview, k);
+      // Une enveloppe peut ouvrir les seules métadonnées d’un mois V7. Cela
+      // ne doit pas faire disparaître ses futurs événements de la projection.
+      if(hybridProjection){
+        preview.expenses=preview.expenses.map(r=>({...r}));
+        ensureCalendarExpensesForMonth(k,preview);
+      }
       return preview;
     }
     const fake = { income: [], expenses: [] };
@@ -338,7 +374,7 @@
       if (occ == null) return;
       const list = t.kind === 'income' ? fake.income : fake.expenses;
       const ov = (t.overrides && t.overrides[k]) || null;
-      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+      const day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
       list.push({ name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: `${k}-${p2(day)}`, templateId: t.id, projected: true });
     });
     desiredCalendarExpensesForMonth(k).forEach(x => fake.expenses.push({ ...x, paid:false, paidDate:'', projected:true }));
@@ -357,7 +393,7 @@
       for (const t of templates) {
         const kind = t.kind === 'income' ? 'income' : 'expenses';
         if (occurrenceIndex(t, k) == null || seen[kind].has(t.id)) continue;
-        const ov = t.overrides?.[k], day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)));
+        const ov = t.overrides?.[k], day = Math.min(num(ov?.dueDay ?? t.dueDay) || 1, lastDayOfMonth(+k.slice(0, 4), +k.slice(5, 7)-1));
         m[kind].push({name: ov?.name || t.name, amount: num(ov ? ov.amount : t.amount), cat: ov?.cat || t.cat || 'autres', paid: false, dueDate: k + '-' + p2(day), templateId: t.id, projected: true});
         seen[kind].add(t.id);
       }
@@ -372,9 +408,12 @@
       for (const r of desired.values()) m.expenses.push({...r, paid:false});
       for (const r of m.expenses) {
         const t = byId.get(r.templateId);
-        if (t && (t.freq === 'everyN' && num(t.interval) === 12 && !num(t.installments))) r.annual = true;
+        if (r.creditProjection || (t && num(t.installments)>0)) r.annual=false;
+        else if (t && t.freq === 'everyN' && num(t.interval) === 12) r.annual=true;
         if (t?.linkedPocketId && !r.linkedPocketId) r.linkedPocketId = t.linkedPocketId;
       }
+      if(k===start)for(const [prior,h] of Object.entries(budget.monthlyData))if(prior<start)
+        m.expenses.push(...h.expenses.filter(r=>r.creditProjection&&!r.paid));
       months[k] = m;
     }
     const current = months[start], opening = current.meta?.openingBalance;
@@ -382,8 +421,9 @@
       && (typeof opening === 'number' || (typeof opening === 'string' && opening.trim() !== ''))
       && Number.isFinite(Number(opening));
     const pockets = extra.pockets || [], protectedPocket = securityPocket();
+    const assigned=hybridProjection ? (Hybrid?.read()?.pocketAllocations || {}) : {};
     return {today:now, months, opening: confirmed ? Core.totals(current).current : null,
-      history:budget.monthlyData, reserves:pockets.map(p => ({...p, security:p.security || p === protectedPocket}))};
+      history:budget.monthlyData, reserves:pockets.map(p => ({...p, balance:Object.hasOwn(assigned,p.id)?assigned[p.id].free/100:p.balance, security:p.security || p === protectedPocket}))};
   }
 
   function totals(m = monthObj()) { return Core.totals(m); }
@@ -532,12 +572,13 @@
     return (budget.recurringTemplates || [])
       .filter(t => t.kind === 'expense' && num(t.installments) > 0)
       .map(t => {
-        const sk = (t.startDate || '').slice(0, 7);
-        const elapsed = Math.max(0, monthsBetween(sk, atKey));
-        const paid = Math.min(num(t.installments), elapsed + 1);
-        return { ...t, paidCount: paid, remainingCount: Math.max(0, num(t.installments) - paid), remainingAmount: Math.max(0, num(t.installments) - paid) * num(t.amount), currentIndex: elapsed };
+        const v=creditMap.get(t.id), detail=a31InstallmentDetail(t);
+        const nextAmount=v?v.commitments.filter(d=>d.date.slice(0,7)===atKey).reduce((a,d)=>a+d.remainingCents,0)/100:
+          (detail.uncertain?0:detail.items.filter(d=>!d.paid&&d.date.slice(0,7)===atKey).reduce((a,d)=>a+d.amount,0)/100);
+        return {...t,paidCount:detail.paidCount,remainingCount:detail.uncertain?null:detail.total-detail.paidCount,
+          remainingAmount:detail.uncertain?null:detail.remaining/100,currentIndex:-1,next:detail.next,uncertain:detail.uncertain,monthDue:nextAmount};
       })
-      .filter(x => x.remainingCount >= 0 && x.paidCount <= num(x.installments));
+      .filter(x => x.uncertain || (x.remainingCount > 0 && x.paidCount <= num(x.installments)));
   }
 
   function annualItems() {
@@ -546,9 +587,6 @@
       const interval = Math.max(1, num(t.interval) || 1);
       map.set(t.id, { id: t.id, name: t.name, monthly: num(t.amount) / interval, annual: (num(t.amount) * 12) / interval, cat: t.cat || 'autres' });
     });
-    if (!map.size) {
-      (monthObj().expenses || []).filter(r => r.recurring || r.templateId).forEach(r => map.set(r.templateId || r.name, { name: r.name, monthly: num(r.amount), annual: num(r.amount) * 12, cat: r.cat || 'autres' }));
-    }
     return [...map.values()].sort((a, b) => b.annual - a.annual);
   }
 
@@ -569,7 +607,7 @@
     let guard = 0;
     while (cursorKey <= endKey && guard < 26) {
       const mo = cursorKey === key() ? monthObj(cursorKey) : projectMonth(cursorKey);
-      (mo.expenses || []).forEach(r => { if (r.dueDate && new Date(r.dueDate) >= start && new Date(r.dueDate) <= end) items.push(r.autoEventExpense ? { ...r, isBirthday: r.sourceType === 'birthday', isEvent: r.sourceType === 'event' } : r); });
+      (mo.expenses || []).forEach(r => { if (!(r.creditProjection&&r.paid) && r.dueDate && new Date(r.dueDate) >= start && new Date(r.dueDate) <= end) items.push(r.autoEventExpense ? { ...r, isBirthday: r.sourceType === 'birthday', isEvent: r.sourceType === 'event' } : r); });
       cursorKey = monthKeyAdd(cursorKey, 1);
       guard++;
     }
@@ -863,7 +901,39 @@
   /* ---------------------------------------------------------------------
      9. RENDU — en-tête, navigation
      ------------------------------------------------------------------- */
-  function setTitle(t, showPeriod = true) { $('#title').textContent = t; $('#periodBtn').style.display = showPeriod ? '' : 'none'; $('#periodBtn').textContent = `${ML[month]} ${year}⌄`; }
+  let releasePickerYear;
+  const releaseMonthOrdin=(y,m)=>y*12+m;
+  function releasePeriod(y,m,d=null){
+    if(!hybridReadOnly||!Number.isInteger(y)||y<1900||y>2200||!Number.isInteger(m)||m<0||m>11)return;
+    const now=new Date();
+    year=y;month=m;planDay=d??(now.getFullYear()===y&&now.getMonth()===m?now.getDate():1);render();
+  }
+  function releaseCurrent(){
+    const n=new Date();closeSheet();
+    releasePeriod(n.getFullYear(),n.getMonth(),n.getDate());
+  }
+  function releaseShift(delta){
+    const n=releaseMonthOrdin(year,month)+delta,y=Math.floor(n/12);
+    releasePeriod(y,n-y*12);
+  }
+  function releasePeriodPicker(y,focus){
+    if(!hybridReadOnly||!Number.isInteger(y)||y<1900||y>2200)return;
+    releasePickerYear=y;
+    const n=new Date();
+    openSheet('Choisir un mois',`<div class="rm-period-year"><button type="button" data-rm-period-year="-1" aria-label="Année précédente" ${y===1900?'disabled':''}>‹</button><b aria-live="polite">${y}</b><button type="button" data-rm-period-year="1" aria-label="Année suivante" ${y===2200?'disabled':''}>›</button></div>
+      <div class="rm-period-months">${ML.map((label,m)=>`<button type="button" data-rm-period-month="${m}" aria-pressed="${y===year&&m===month}">${label}<small>${y===n.getFullYear()&&m===n.getMonth()?'Mois en cours':y}</small></button>`).join('')}</div><button class="action" type="button" data-rm-period-today>Revenir au mois en cours</button>`);
+    if(focus)requestAnimationFrame(()=>{const t=$('[data-rm-period-year="'+focus+'"]');if(t&&!t.disabled)t.focus();});
+  }
+  function setTitle(t,showPeriod=true){
+    $('#title').textContent=t;
+    const wrap=$('#rmPeriod'), prev=$('[data-rm-period-shift="-1"]'), next=$('[data-rm-period-shift="1"]'), status=$('#rmPeriodStatus');
+    wrap.hidden=!showPeriod;prev.hidden=next.hidden=status.hidden=!hybridReadOnly;
+    const n=new Date(),delta=releaseMonthOrdin(year,month)-releaseMonthOrdin(n.getFullYear(),n.getMonth());
+    status.textContent=delta===0?'Mois en cours':delta>0?'Mois à venir':'Mois passé';
+    status.dataset.kind=delta===0?'now':delta>0?'future':'past';
+    prev.disabled=year===1900&&month===0;next.disabled=year===2200&&month===11;
+    $('#periodBtn').textContent=`${ML[month]} ${year}⌄`;
+  }
   function navActive() { $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); }
   function updateBadge() { const c = upcomingExpenses().filter(r => { const d = daysUntilDate(r.dueDate); return d != null && d >= 0 && d <= 7; }).length; $('#bellBadge').hidden = !c; $('#bellBadge').textContent = c; }
 
@@ -884,21 +954,54 @@
           realized:m.savings?.paid===true?num(m.savings.amount):null,categories:catTotals(m,false),categoryNames:CATS};},
       planning:bilanV73,
       savings:()=>{const st=svStatus(key());return {total:pocketsTotal(),monthly:st.validated?st.realized:null,pockets:extra.pockets||[]};},
-      goals:()=>({goals,pockets:extra.pockets||[]})
+      goals:()=>{const active=goals.filter(g=>!g.archived);return {...a33GoalFunding(active),count:active.length};}
     });
+    if (['home','transactions','planning','analysis','savings','goals'].includes(page)) rc4ShowPlan($('#view'));
     if (page === 'analysis') {
-      const analysis=$('#view .an-page');
-      window.ORION_BILAN_V73?.mount(analysis,bilanV73,CATS);
-      const visible=analysis?.querySelector(':scope > .op-dashboard');
-      const legacy=visible?Array.from(analysis.children).filter(node=>node!==visible):[];
-      if(legacy.length){
-        const drawer=document.createElement('details');
-        drawer.id='orionLegacyAnalysis';drawer.className='op-legacy-analysis';drawer.open=legacyAnalysisOpen;
-        drawer.addEventListener('toggle',()=>{if(drawer.isConnected)legacyAnalysisOpen=drawer.open;});
-        const summary=document.createElement('summary');summary.textContent='Outils d’analyse détaillés';
-        const body=document.createElement('div');body.className='op-legacy-analysis-body';
-        body.append(...legacy);drawer.append(summary,body);analysis.append(drawer);
+      const view=$('#view');
+      const annual=document.createElement('div');
+      annual.id='orionAnalyseAnnuelle';
+      annual.append(...view.children);
+      const bilan=document.createElement('div');
+      bilan.id='orionAnalyseBilan';
+      const controls=document.createElement('div');
+      controls.className='op-analysis-switch';
+      controls.setAttribute('role','group');
+      controls.setAttribute('aria-label','Explorer mon budget');
+      const modes=[['annual','Analyse annuelle',annual],['bilan','Bilan intelligent',bilan]];
+      let mounted=false;
+      function openAnalysisMode(id, scroll) {
+        analysisView=id;
+        if(id==='bilan'&&!mounted){
+          mounted=true;
+          const automatic=securityPocket();
+          const ess=Object.entries(catTotals(budget.monthlyData[actualMonthKey()] || {},false)).reduce((sum,[k,v])=>ESSENTIAL_CATS.includes(k)?sum+v:sum,0);
+          window.ORION_BILAN_V73?.mount(bilan,bilanV73,CATS,{
+            reserve:automatic?.security===true ? automatic.balance : null,
+            targetMonths:extra.coverageTargetMonths,
+            essentials:ess,
+            plans:releasePlan?.releases || [],
+            appendPlan:node=>rc4ShowPlan(node,true)
+          });
+        }
+        for(const [mode,,panel] of modes){
+          panel.hidden=mode!==id;
+          controls.querySelector('[data-analysis-mode='+mode+']')?.setAttribute('aria-pressed',String(mode===id));
+        }
+        if(scroll)window.scrollTo(0,0);
       }
+      for (const [id, label, panel] of modes) {
+        const button=document.createElement('button');
+        button.type='button';
+        button.textContent=label;
+        button.dataset.analysisMode=id;
+        button.setAttribute('aria-controls',panel.id);
+        button.addEventListener('click',()=>openAnalysisMode(id,true));
+        controls.append(button);
+      }
+      bilan.addEventListener('orion-open-bilan',()=>openAnalysisMode('bilan',true));
+      view.append(controls,annual,bilan);
+      openAnalysisMode(analysisView,false);
     }
     updateBadge();
     // Navigating to a different screen must start at the top: without this, a scroll position
@@ -920,6 +1023,7 @@
   }
 
   function rowTx(r, type, idx) {
+    if(r.creditProjection)return `<div class="row"><button class="ghost row-main" data-rc2-credit="${esc(r.templateId)}"><b>${esc(r.name)}</b><small>${esc(r.dueDate)} · Journal du crédit</small></button><b>${r.amount<0?'+':r.paid?'−':''}${eur(Math.abs(r.amount))}</b></div>`;
     const done = r.paid || isAutoIncome(r);
     const info = type === 'expense' ? dueInfo(r) : { cls: done ? 'paid' : 'future', label: done ? 'Reçu' : 'En attente' };
     const br = type==='expense' ? identityOf(r) : brandOf(r.name, r.cat);
@@ -1108,7 +1212,7 @@
 
   function homeSavingsInfo() {
     const mo = monthObj(), t = totals();
-    const engagement = (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0);
+    const engagement = svBaseEngagement(key());
     const validated = !!(mo.savings && mo.savings.paid);
     const amount = num(mo.savings?.amount);
     const realized = validated ? amount : 0;
@@ -1175,133 +1279,184 @@
   }
 
   function renderHome() {
-    setTitle('Budget Orion');
+    setTitle('Accueil');
     const t = totals(), mo = monthObj();
-    const solde = t.current, engage = t.tex, aPayer = t.future, projection = t.final;
-    const pendingRecognized=mo.income.filter(r=>!r.paid && (r.auto || /salaire|paie|pay/i.test(r.name||''))).length;
-    const setupHint=(!mo.income.length&&!mo.expenses.length)?'<section class="card orion-guide"><b>Prépare ton premier budget</b><p>Point de départ, revenus, charges et objectif : commence avec les informations que tu connais.</p><button class="action" data-setup>Bien démarrer</button></section>':pendingRecognized?'<section class="card orion-guide"><b>Vérifie tes revenus reçus</b><p>Les revenus reconnus automatiquement par les anciennes versions restent enregistrés, mais seuls ceux marqués reçus comptent désormais dans le solde.</p><button class="ghost" data-home-explain="revenus">Vérifier les statuts</button></section>':'';
-    const paidPct = t.tex > 0 ? Math.max(0, Math.min(100, Math.round((t.pex / t.tex) * 100))) : 0;
-    const bubbleLeft = Math.max(8, Math.min(92, paidPct));
-    const last = lastDayOfMonth(year, month);
-    const jours = daysLeftInSelectedMonth();
-    const events = homeTimelineEvents();
-    const ins = homeInsights();
+    // Solde réellement renseigné : jamais de solde fictif si l'ouverture n'est pas confirmée.
+    const openingSet = mo.meta && (typeof mo.meta.openingBalance === 'number'
+      || (typeof mo.meta.openingBalance === 'string' && mo.meta.openingBalance.trim() !== ''))
+      && Number.isFinite(Number(mo.meta.openingBalance));
+    const confirmed = mo.meta?.balanceConfirmed === true && openingSet;
 
+    const events = homeTimelineEvents();
     const sv = homeSavingsInfo();
     const goal = primaryGoal();
-    const gp = goal && num(goal.target) ? Math.min(100, Math.round((glCurrent(goal) / num(goal.target)) * 100)) : 0;
-    const strat = strategyCalc();
-    const bMonths = strat.basculeMonths;
+    const ins = homeInsights();
+    const unpaidCount = (mo.expenses || []).filter(e => !e.paid).length;
 
-    const prevKey = monthKeyAdd(key(), -1);
-    const prevMo = budget.monthlyData[prevKey];
-    const prevT = prevMo ? totals(prevMo) : null;
-    const prevName = ML[(month + 11) % 12];
-    const dRev = prevT ? (t.pin - prevT.pin) : null;
-    const dExp = prevT ? (t.tex - prevT.tex) : null;
-    const dFut = prevT ? (t.future - prevT.future) : null;
-    const dFin = prevT ? (t.final - prevT.final) : null;
+    // ---- Répartition "Où va mon argent" (dépenses prévues par catégorie) ----
+    // Palette alignée sur le prototype Accueil Premium V1 (référence graphique validée).
+    // Ancres exactes du prototype : Logement #096348, Alimentation #56B895, Crédits #D9AA58, Autres(groupe) #8B82BF.
+    // Extension cohérente (même famille émeraude/or/violet) pour les catégories non ancrées — à harmoniser lors des refontes d'onglets.
+    const ACC_DONUT_COLORS = Object.assign(Object.create(null), {
+      logement: '#096348', alimentation: '#56B895', credits: '#D9AA58', loisirs: '#E8B84B',
+      transport: '#3E8E7E', sante: '#7FC8A9', abonnements: '#5AA9C9', assurances: '#6C8EBF', enfants: '#C98BB0', autres: '#8B82BF'
+    });
+    const ct = catTotals(mo, false);
+    const totalExp = t.tex;
+    const catEntries = Object.entries(ct).filter(([, v]) => num(v) > 0).sort((a, b) => b[1] - a[1]);
+    const donutTop = catEntries.slice(0, 4);
+    const donutOthers = catEntries.slice(4).reduce((s, [, v]) => s + num(v), 0);
+    const donutItems = donutTop.map(([k, v]) => ({ label: CATS[k] || k, val: num(v), pct: totalExp ? Math.round(num(v) / totalExp * 100) : 0, color: ACC_DONUT_COLORS[k] || '#8B82BF' }));
+    if (donutOthers > 0) donutItems.push({ label: 'Autres', val: donutOthers, pct: totalExp ? Math.round(donutOthers / totalExp * 100) : 0, color: '#8B82BF' });
+    let donutOffset = 0;
+    const donutRings = donutItems.map(it => {
+      const len = totalExp ? (it.val / totalExp) * 100 : 0;
+      const seg = `<circle cx="65" cy="65" r="51" fill="none" stroke="${it.color}" stroke-width="15" pathLength="100" stroke-dasharray="${Math.max(0, len - 0.8)} ${100 - Math.max(0, len - 0.8)}" stroke-dashoffset="${-donutOffset}" transform="rotate(-90 65 65)"/>`;
+      donutOffset += len; return seg;
+    }).join('');
+    const donutLegend = donutItems.map((it,i) => `<button type="button" class="acc-row acc-legend-item" data-acc-donut="${i}" aria-pressed="false"><span><i class="acc-dot" style="background:${it.color}" aria-hidden="true"></i>${esc(it.label)}</span><b>${it.pct} %</b></button>`).join('');
 
-    const glanceHidden = localStorage.getItem('orion_ui_glanceHidden') === '1';
-    const gv = v => glanceHidden ? '••••' : eur(v);
-    const delta = (d, goodWhenUp) => d == null ? '' : `<div class="gvs ${(d >= 0) === goodWhenUp ? 'up-good' : 'up-bad'}">${d >= 0 ? '+' : '−'}${eur(Math.abs(d))} vs ${prevName}</div>`;
+    // ---- Trajectoire 30/60/90 : solde projeté, calcul transparent depuis le moteur ----
+    function homeTraj() {
+      const base = t.current;
+      const flows = [];
+      projectRange(90).forEach(r => { if (!r.paid && !r.isBirthday && !r.isEvent) { const d = daysUntilDate(r.dueDate); if (d != null && d > 0 && d <= 90) flows.push({ d, amt: -num(r.amount) }); } });
+      let ck = key();
+      for (let i = 0; i < 4; i++) {
+        const m2 = ck === key() ? mo : projectMonth(ck);
+        (m2.income || []).forEach(r => { if (!r.paid) { const d = daysUntilDate(r.dueDate); if (d != null && d > 0 && d <= 90) flows.push({ d, amt: num(r.amount) }); } });
+        ck = monthKeyAdd(ck, 1);
+      }
+      flows.sort((a, b) => a.d - b.d);
+      const at = n => base + flows.filter(f => f.d <= n).reduce((s, f) => s + f.amt, 0);
+      const pts = []; for (let d = 0; d <= 90; d += 7.5) pts.push({ d, v: at(d) });
+      return { v30: at(30), v60: at(60), v90: at(90), pts };
+    }
+    const traj = confirmed ? homeTraj() : null;
 
-    const timelineRows = events.length ? events.map(ev => {
+    // ---- Conseil ORION : première information marquante du moteur, sinon neutre ----
+    const tip = ins[0];
+
+    const monthOpts = ML.map((nm, i) => `<option value="${i}" ${i === month ? 'selected' : ''}>${nm} ${year}</option>`).join('');
+
+    const metrics = [
+      { lbl: 'Revenus', val: eur(t.pin), sub: 'Déjà reçus', ic: '↙', bg: '#E5F6ED', fg: '#087454', go: 'data-home-explain="revenus"' },
+      { lbl: 'Dépenses', val: eur(t.tex), sub: 'Prévues ce mois', ic: '↗', bg: '#FCECEF', fg: '#D34C69', go: 'data-go="transactions"' },
+      { lbl: 'À payer', val: eur(t.future), sub: unpaidCount ? `${unpaidCount} échéance${unpaidCount > 1 ? 's' : ''} restante${unpaidCount > 1 ? 's' : ''}` : 'Tout est réglé', ic: '▦', bg: '#FBF1DF', fg: '#AD792D', go: 'data-home-topay' },
+      sv.validated
+        ? { lbl: 'Mis de côté', val: eur(sv.realized), sub: 'Épargne du mois', ic: '🐷', bg: '#E5F6ED', fg: '#087454', go: 'data-go="savings"' }
+        : { lbl: 'Mis de côté', val: 'À valider', sub: sv.engagement > 0 ? 'Engagement : ' + eur(sv.engagement) : 'Confirme ton versement', ic: '🐷', bg: '#FBF1DF', fg: '#AD792D', go: 'data-edit-month-saving', amber: true }
+    ];
+
+    // Icônes alignées sur le prototype : pastille arrondie teintée (vert pour le financier, rose pour le personnel).
+    const eventRow = ev => {
       const personal = ev.kind === 'birthday' || ev.kind === 'event';
-      const color = homeEventColor(ev.days, personal);
       const when = homeWhenLabel(ev.days, personal);
-      const br = personal ? { mark: ev.emoji || (ev.kind === 'birthday' ? '🎂' : '🎉'), cls: 'brand-generic' } : identityOf(ev.ref || { name:ev.name, cat:ev.cat });
+      const glyph = personal ? (ev.emoji || (ev.kind === 'birthday' ? '🎂' : '🎉')) : (CAT_EMOJI[ev.cat] || '✨');
       const sub = personal ? `${dateLabel(ev.date)}${ev.amount > 0 ? ' · Budget prévu : ' + eur(ev.amount) : ''}` : `${dateLabel(ev.date)} · ${esc(CATS[ev.cat] || 'Autres')}`;
       const attr = ev.kind === 'birthday' ? `data-edit-birthday="${ev.i}"` : ev.kind === 'event' ? `data-edit-event="${ev.i}"` : `data-edit-tx="expense" data-index="${ev.idx}"`;
-      const amt = personal ? `<span class="tl-amt when-pink">${ev.amount > 0 ? eur(ev.amount) : ''}</span>` : `<span class="tl-amt">-${eur(ev.amount)}</span>`;
-      return `<div class="tl-row clickable" ${attr}>
-        <div class="home-tl-dotcol"><span class="home-tl-dot dot-${color}"></span></div>
-        <div class="brandmark tl-logo ${br.cls}">${esc(br.mark)}</div>
-        <div class="tl-main"><div class="tl-when when-${color}">${when}</div><b>${esc(ev.name)}</b><small>${sub}</small></div>
-        ${amt}<span class="tl-chev">›</span>
+      const amt = personal ? (ev.amount > 0 ? eur(ev.amount) : '') : '-' + eur(ev.amount);
+      return `<div class="acc-event clickable" ${attr}>
+        <span class="acc-ev-ico ${personal ? 'perso' : ''}">${esc(glyph)}</span>
+        <div class="acc-ev-desc"><small class="acc-ev-when ${personal ? 'pink' : ''}">${when}</small><strong>${esc(ev.name)}</strong><small>${sub}</small></div>
+        <strong class="acc-ev-amt ${personal ? 'pink' : ''}">${amt}</strong>
       </div>`;
-    }).join('') : '<div class="empty">✓ Tout est à jour pour ce mois — aucun événement à venir.</div>';
+    };
+    const firstEvents = events.slice(0, 3).map(eventRow).join('');
+    const extraEvents = events.slice(3).map(eventRow).join('');
 
-    const savingsCard = sv.validated
-      ? `<button class="home-smart clickable-card" data-go="savings"><span class="badge">🐷</span><div class="st">Épargne ce mois</div><div class="sb">${eur(sv.realized)}</div><div class="ss">${sv.pctEng != null ? sv.pctEng + '% de ton engagement' : sv.pctRev + '% de tes revenus'}</div>${homeSparkline(sv.hist)}</button>`
-      : `<button class="home-smart sv-topay clickable-card" data-edit-month-saving><span class="badge">🐷</span><div class="st">Épargne ce mois</div><div class="sb" style="font-size:15px;color:#f0932b">À valider</div><div class="ss">${sv.engagement > 0 ? 'Engagement : ' + eur(sv.engagement) : 'Confirme ton versement'}</div></button>`;
+    const navPaths = ['M3 11L12 3 21 11V21H15V14H9V21H3Z', 'M3 5H20V20H3Z M16 11H22V16H16Z', 'M3 5H21V21H3Z M3 10H21 M7 2V7 M17 2V7', 'M11 3A9 9 0 1 0 21 13H11Z M14 2V10H22A9 9 0 0 0 14 2', 'M5 8Q12 2 19 9L22 10V16H19L17 21H14V18H9V21H6L4 16H2V11H5Z', 'M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2 M12 7A5 5 0 1 0 12 17A5 5 0 1 0 12 7', 'M4 12h2 M11 12h2 M18 12h2'];
+    const navLabels = [['Accueil', 'home'], ['Dépenses', 'transactions'], ['Planif.', 'planning'], ['Analyse', 'analysis'], ['Épargne', 'savings'], ['Objectifs', 'goals'], ['Plus', 'plus']];
 
-    $('#view').innerHTML = `<div class="stack">
-      ${setupHint}
-      <section class="home-main">
-        <div class="home-fidelity-top">
-          <button class="home-fidelity-balance" data-home-explain="solde">
-            <span class="home-fidelity-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15V7"/><path d="M20 12h-5v5h5M16.5 14.5h.1"/></svg></span>
-            <span class="lbl">Solde du mois <span class="home-i">i</span></span>
-            <span class="val">${eur(solde)}</span>
-            <span class="sub">Après les opérations reçues et réglées</span>
-          </button>
-          <div class="home-fidelity-summary">
-            <button class="home-fidelity-ring" data-home-explain="engage" aria-label="${paidPct}% des dépenses prévues réglées. Voir le détail des dépenses.">
-              <svg viewBox="0 0 100 100" aria-hidden="true"><circle class="ring-track" cx="50" cy="50" r="42"/><circle class="ring-paid" cx="50" cy="50" r="42" pathLength="100" stroke-dasharray="${paidPct} 100"/></svg>
-              <span><b>${paidPct}%</b><small>dépenses<br>réglées</small></span>
-            </button>
-            <div class="home-fidelity-metrics">
-              <button data-home-explain="revenus"><span class="metric-dot income"></span><span>Revenus</span><b>${eur(t.pin)}</b></button>
-              <button data-home-explain="engage"><span class="metric-dot expense"></span><span>Dépenses</span><b>${eur(engage)}</b></button>
-              <button data-home-explain="projection"><span class="metric-dot forecast"></span><span>Projection</span><b>${eur(projection)}</b></button>
-            </div>
-          </div>
-        </div>
-        <div class="home-split">
-          <button data-home-topay><div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01"/></svg></div><div><div class="s-lbl">À payer avant le ${last} ${ML[month].toLowerCase()}</div><div class="s-val">${eur(aPayer)}</div></div><div class="chev">›</div></button>
-          <div class="sep"></div>
-          <button data-edit-period><div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><div class="s-lbl">Jours restants dans le mois</div><div class="s-val">${jours} jour${jours > 1 ? 's' : ''}</div></div><div class="chev">›</div></button>
-        </div>
-        <div class="home-barwrap" role="img" aria-label="${paidPct}% des dépenses prévues réglées">
-          <div class="home-bubble" style="left:${bubbleLeft}%">${paidPct}%</div>
-          <div class="home-bar"><span class="paid" style="width:${paidPct}%"></span><span class="rest" style="width:${100 - paidPct}%"></span></div>
-        </div>
-        <div class="home-barrow"><span class="d1">Revenus reçus ${eur(t.pin)}</span><span class="d2">Dépenses prévues ${eur(t.tex)}</span></div>
+    $('#view').innerHTML = `<main class="acc-premium">
+      <section class="acc-hero">
+        <div class="acc-row"><p>Argent disponible</p><button class="acc-hero-i" data-home-explain="solde" aria-label="Détail du solde">ⓘ</button></div>
+        ${confirmed
+          ? `<div class="acc-amount">${eur(t.final)}</div><p>Après tes dépenses prévues et ton épargne</p>
+             <button class="acc-hero-btn" data-opening-balance>Ajuster mon solde</button>`
+          : `<div class="acc-amount acc-amount-confirm">Solde à confirmer</div><p>Indique ton solde de départ pour connaître l’argent disponible</p>
+             <button class="acc-hero-btn" data-opening-balance>Renseigner mon solde</button>`}
       </section>
 
-      <section class="home-quick">
-        <button data-go="goals"><span class="qi">◎</span>Objectifs</button>
-        <button data-go="strategy"><span class="qi">↗</span>Ma stratégie</button>
-        <button data-go="savings"><span class="qi">🐷</span>Épargne</button>
-        <button data-go="planning"><span class="qi">▦</span>Planification</button>
-        <button data-add-tx><span class="qi">＋</span>Ajouter dépense</button>
-        <button data-go="plus"><span class="qi">•••</span>Plus</button>
-      </section>
-
-      ${ins.length ? `<section class="card home-ins"><div class="sec-head"><h2>Ce que Budget Orion remarque</h2></div>${ins.map(i => `<div class="insight-row lvl-${i.level} clickable" ${i.attr}><span class="insight-ic">${i.icon}</span><span>${i.text}</span><span class="tl-chev">›</span></div>`).join('')}</section>` : ''}
-
-      <section class="card">
-        <div class="sec-head"><h2>À venir</h2><button class="link" data-go="planning">Voir tout ›</button></div>
-        <div class="home-tl">${timelineRows}</div>
-        <button class="link home-tl-all" data-go="planning">Voir tous les événements à venir ›</button>
-      </section>
-
-      <div class="home-smart3">
-        ${savingsCard}
-        ${goal ? `<button class="home-smart gl clickable-card" data-edit-goal="${goal.id}">
-          <span class="badge">🎯</span><div class="st" style="color:#2f6bd6">Objectif principal</div><div class="sb">${gp}%</div>
-          <div class="ss">${eur(glCurrent(goal))} / ${eur(goal.target)}</div><div class="mini" style="background:#dbe6f7"><span style="width:${gp}%;background:#3f7fe0"></span></div>
-        </button>` : `<button class="home-smart gl clickable-card" data-add-goal>
-          <span class="badge">🎯</span><div class="st" style="color:#2f6bd6">Objectif principal</div><div class="sb" style="font-size:14px">＋ Définir</div><div class="ss">Crée ton premier objectif</div>
-        </button>`}
-        <button class="home-smart bs clickable-card" data-go="strategy">
-          <span class="badge">📈</span><div class="st">Point de bascule</div><div class="sb">${bMonths != null ? monthsToText(bMonths) : '—'}</div>
-          <div class="ss">${bMonths != null ? monthsToDate(bMonths) : 'À paramétrer'}</div>
-          ${strat.engine && strat.engine.finalCapital ? `<div class="ss" style="margin-top:5px">Capital théorique</div><div class="ss" style="color:#12a45f;font-weight:800">${eur(strat.engine.finalCapital)}</div>` : ''}
-        </button>
+      <div class="acc-grid">
+        ${metrics.map(m => `<button class="acc-card acc-metric" ${m.go}><div class="acc-mlabel"><span class="acc-ico" style="background:${m.bg};color:${m.fg}">${m.ic}</span> ${m.lbl}</div><strong ${m.amber ? 'style="font-size:15px;color:#f0932b"' : ''}>${m.val}</strong><small>${m.sub}</small></button>`).join('')}
       </div>
 
-      <section class="card">
-        <div class="sec-head"><h2>Ce mois en un coup d’œil</h2><button class="home-eye" data-home-glance>${glanceHidden ? '👁 Afficher' : '🙈 Masquer'}</button></div>
-        <div class="home-glance">
-          <button class="home-gl" data-home-explain="revenus"><div class="gi gi-down">↓</div><div class="gv">${gv(t.pin)}</div><div class="gl-lbl">Revenus reçus</div>${glanceHidden ? '' : delta(dRev, true)}</button>
-          <button class="home-gl" data-go="transactions"><div class="gi gi-up">↑</div><div class="gv">${gv(t.tex)}</div><div class="gl-lbl">Dépenses prévues</div>${glanceHidden ? '' : delta(dExp, false)}</button>
-          <button class="home-gl" data-home-topay><div class="gi gi-cal">▦</div><div class="gv">${gv(t.future)}</div><div class="gl-lbl">Reste à payer</div>${glanceHidden ? '' : delta(dFut, false)}</button>
-          <button class="home-gl" data-home-explain="projection"><div class="gi gi-wallet">▤</div><div class="gv">${gv(t.final)}</div><div class="gl-lbl">Projection</div>${glanceHidden ? '' : delta(dFin, true)}</button>
-        </div>
+      <section class="acc-card">
+        <div class="acc-row"><h2>À venir</h2><button class="acc-link" data-go="planning">Voir tout ›</button></div>
+        <div class="acc-events">${firstEvents || '<div class="acc-empty">✓ Tout est à jour pour ce mois — aucun événement à venir.</div>'}</div>
+        ${extraEvents ? `<div class="acc-events acc-extra" hidden>${extraEvents}</div><button class="acc-link acc-moreev" data-acc-more>Voir tous les événements à venir ›</button>` : ''}
       </section>
-    </div>`;
+
+      <section class="acc-card">
+        <h2>Où va mon argent ?</h2><small>Répartition des dépenses du mois</small>
+        ${totalExp > 0 ? `<div class="acc-row acc-donutrow">
+          <svg viewBox="0 0 130 130" width="116" height="116" class="acc-donut">${donutRings}<text x="65" y="63" text-anchor="middle" font-size="18" font-weight="650" fill="#143B2E">${eur(totalExp).replace(/\s?€/, ' €')}</text><text x="65" y="78" text-anchor="middle" font-size="10" fill="#62776C">Ce mois</text></svg>
+          <div class="acc-legend">${donutLegend}</div>
+        </div><p data-acc-donut-detail aria-live="polite" class="acc-donut-detail" hidden></p>` : '<div class="acc-empty">Aucune dépense prévue ce mois.</div>'}
+      </section>
+
+      <section class="acc-card">
+        <div class="acc-row"><h2>Ma trajectoire</h2><span style="color:#087454">↗</span></div>
+        <small>Anticipe l’évolution de ton argent</small>
+        ${confirmed ? `<div class="acc-seg" data-acc-seg>
+          <button class="active" data-traj="0" aria-pressed="true">30 jours</button><button data-traj="1" aria-pressed="false">60 jours</button><button data-traj="2" aria-pressed="false">90 jours</button>
+        </div>
+        <strong class="acc-forecast" data-acc-forecast>${eur(traj.v30)}</strong>
+        <small data-acc-forecastlabel>Solde prévisionnel à 30 jours</small>
+        <svg viewBox="0 0 320 95" width="100%" class="acc-traj" data-acc-traj
+             data-v="${[traj.v30, traj.v60, traj.v90].map(v => v).join('|')}"
+             data-pts="${traj.pts.map(p => p.v).join('|')}">
+          <g stroke="#E5EDE8" stroke-dasharray="4 4"><path d="M0 15H320 M0 45H320 M0 75H320"/></g>
+          <path class="acc-traj-area" fill="#DDF2E8"></path>
+          <path class="acc-traj-line" fill="none" stroke="#087454" stroke-width="2.5" stroke-linejoin="round"></path>
+        </svg>
+        <div class="acc-row"><small>Aujourd’hui</small><small data-acc-trajend>+ 30 jours</small></div>`
+        : '<div class="acc-empty">Renseigne ton solde de départ pour voir ta trajectoire.</div>'}
+      </section>
+
+      ${tip ? `<section class="acc-card acc-advice lvl-${tip.level}">
+        <h2>✦ Conseil ORION</h2>
+        <p>${tip.text}</p>
+        ${tip.attr ? `<button class="acc-link" ${tip.attr}>Voir le détail ›</button>` : ''}
+      </section>` : ''}
+    </main>`;
+
+    $('#view').querySelectorAll('[data-acc-donut]').forEach(button=>button.addEventListener('click',()=>{
+      const selected=button.getAttribute('aria-pressed')!=='true', entry=donutItems[Number(button.dataset.accDonut)];
+      if(!entry)return;
+      $('#view').querySelectorAll('[data-acc-donut]').forEach(b=>b.setAttribute('aria-pressed',String(b===button&&selected)));
+      const detail=$('[data-acc-donut-detail]');
+      detail.textContent=selected?entry.label+' · '+eur(entry.val)+' · '+entry.pct+' %':'';
+      detail.hidden=!selected;
+    }));
+    // Interactions locales de la trajectoire (projection en mémoire, aucune écriture).
+    const trajSvg = $('#view').querySelector('[data-acc-traj]');
+    if (trajSvg) {
+      const vals = trajSvg.dataset.v.split('|').map(Number);
+      const full = trajSvg.dataset.pts.split('|').map(Number);
+      const drawArea = (i=0) => {
+        const pts=full.slice(0,1+4*(i+1));
+        const min = Math.min(...pts), max = Math.max(...pts), span = (max - min) || 1;
+        const d = pts.map((v, i) => `${i === 0 ? 'M' : 'L'}${(i / (pts.length - 1) * 320).toFixed(1)} ${(85 - (v - min) / span * 70).toFixed(1)}`).join(' ');
+        trajSvg.querySelector('.acc-traj-line').setAttribute('d', d);
+        trajSvg.querySelector('.acc-traj-area').setAttribute('d', d + ' V95 H0Z');
+      };
+      drawArea();
+      trajSvg.closest('.acc-card').querySelectorAll('[data-traj]').forEach(btn => btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.traj);
+        drawArea(i);
+        trajSvg.closest('.acc-card').querySelectorAll('[data-traj]').forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed',String(b===btn)); });
+        $('#view').querySelector('[data-acc-forecast]').textContent = eur(vals[i]);
+        $('#view').querySelector('[data-acc-forecastlabel]').textContent = 'Solde prévisionnel à ' + ((i + 1) * 30) + ' jours';
+        $('#view').querySelector('[data-acc-trajend]').textContent = '+ ' + ((i + 1) * 30) + ' jours';
+      }));
+    }
+    const moreBtn = $('#view').querySelector('[data-acc-more]');
+    if (moreBtn) moreBtn.addEventListener('click', () => {
+      const ex = $('#view').querySelector('.acc-extra');
+      ex.hidden = !ex.hidden; moreBtn.textContent = ex.hidden ? 'Voir tous les événements à venir ›' : 'Réduire';
+    });
   }
 
   /* ---- Dépenses : helpers dédiés (ne modifient pas rowTx, partagé ailleurs) ---- */
@@ -1377,6 +1532,7 @@
     return icon?`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${icon}"/></svg>`:esc(id.mark);
   }
   function expenseListRow(r, idx) {
+    if(r.creditProjection)return rowTx(r,'expense',idx);
     const id=identityOf(r), paid=r.paid===true, badge=expenseDeadline(paid,r.dueDate);
     const presetDate=expenseDay(r.dueDate)!==null, settledDate=paid&&expenseDay(r.paidDate)!==null;
     const shownDate=presetDate?r.dueDate:settledDate?r.paidDate:'';
@@ -1409,6 +1565,8 @@
     const instCount = all.filter(x => { const tp = templateOf(x.r); return tp && num(tp.installments) > 0; }).length;
     const recCount = all.filter(x => x.r.templateId && !(templateOf(x.r) && num(templateOf(x.r).installments) > 0)).length;
     const paidPct = t.tex > 0 ? Math.round((t.pex / t.tex) * 100) : 0;
+    const duePct = t.tex > 0 ? 100 - paidPct : 0;
+    const eur0t = v => Math.round(num(v)).toLocaleString('fr-FR').replace(/[  ]/g, ' ') + ' €';
 
     const chip = (id, label, count) => `<button class="exp-chip ${txQuick === id ? 'active' : ''}" data-tx-quick="${id}">${label}${count != null ? `<span class="c">${count}</span>` : ''}</button>`;
 
@@ -1424,15 +1582,27 @@
         <button class="exp-add" data-add-tx><span>＋</span><b>Ajouter</b></button>
       </div>
 
-      <section class="card">
-        <div class="exp-sum">
-          <div class="m" data-tx-view="all"><small>Dépenses prévues</small><b>${eur(t.tex)}</b><span class="u">Sur le mois</span></div>
-          <div class="m pos" data-tx-view="paid"><small>Déjà payées</small><b>${eur(t.pex)}</b><span class="u">Ce mois</span></div>
-          <div class="m warn" data-tx-view="due"><small>À payer</small><b>${eur(t.future)}</b><span class="u">Reste à payer</span></div>
-          <div class="m proj" data-home-explain="projection"><small>Prévision fin de mois</small><b>${eur(t.final)}</b><span class="u">si rien ne change</span></div>
+      <section class="dep-recap">
+        <div class="dep-row">
+          <span class="dep-glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#C65369" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></span>
+          <div class="dep-head"><h2>Total des dépenses du mois</h2><small>${ML[month]} ${year}</small></div>
         </div>
-        <div class="exp-progress"><span style="width:${Math.max(0, Math.min(100, paidPct))}%"></span></div>
-        <div class="exp-progress-lbl">${paidPct}% réglé</div>
+        <div class="dep-total">${eur(t.tex)}</div>
+        <p class="dep-sub">Toutes tes dépenses, payées et à venir.</p>
+        <div class="dep-bar" role="img" aria-label="${paidPct} % payées, ${duePct} % à payer"><span style="width:${Math.max(0, Math.min(100, paidPct))}%"></span></div>
+        <div class="dep-grid">
+          <div class="dep-tile paid"><span class="dep-label">✓ Déjà payé</span><strong class="dep-amount">${eur(t.pex)}</strong><small>${paidPct} % des dépenses</small></div>
+          <div class="dep-tile due"><span class="dep-label">◷ Reste à payer</span><strong class="dep-amount">${eur(t.future)}</strong><small>${duePct} % des dépenses</small></div>
+        </div>
+        <details class="dep-details"><summary>ⓘ Comprendre mes dépenses ⌄</summary>
+          <div class="dep-explain">
+            <div class="dep-line"><span>Dépenses déjà réglées</span><b>${eur0t(t.pex)}</b></div>
+            <div class="dep-line"><span>Dépenses restant à régler</span><b>+ ${eur0t(t.future)}</b></div>
+            <hr>
+            <div class="dep-line"><b>Total du mois</b><b>${eur0t(t.tex)}</b></div>
+            <small class="dep-note">Ce montant représente tes dépenses, et non ton solde disponible.</small>
+          </div>
+        </details>
       </section>
 
       <div class="exp-tabs" role="group" aria-label="Filtrer les dépenses">
@@ -1528,13 +1698,15 @@
   function planItemsForISO(ds) {
     const k = ds.slice(0, 7), cur = k === key(), mo = planMonthObj(k), out = [];
     (mo.income || []).forEach((r, i) => { const d = r.dueDate || `${k}-01`; if (d === ds) out.push({ kind: 'income', color: 'green', name: r.name, cat: r.cat, amount: num(r.amount), dueDate: ds, sign: '+', idx: cur ? i : -1, paid: r.paid || isAutoIncome(r), ref: r }); });
-    (mo.expenses || []).forEach((r, i) => { if (r.dueDate === ds && !r.autoEventExpense) { const tpl = templateOf(r); const inst = tpl && num(tpl.installments) > 0; out.push({ kind: 'expense', color: inst ? 'blue' : 'red', name: r.name, cat: r.cat, amount: num(r.amount), dueDate: ds, sign: '-', idx: cur ? i : -1, paid: !!r.paid, install: inst, ref: r }); } });
+    (mo.expenses || []).forEach((r, i) => { if (r.dueDate === ds && !r.autoEventExpense) { const tpl = templateOf(r); const inst = tpl && num(tpl.installments) > 0; const annual = !!(r.annual || (tpl && tpl.freq === 'everyN' && num(tpl.interval) === 12 && !num(tpl.installments))); out.push({ kind: 'expense', color: inst ? 'blue' : 'red', name: r.name, cat: r.cat, amount: num(r.amount), dueDate: ds, sign:r.creditProjection&&num(r.amount)<0?'+':'-', idx: cur ? i : -1, paid: !!r.paid, install: inst, annual, ref: r }); } });
     extra.birthdays.forEach((b, i) => { const yy=+ds.slice(0,4), bd=birthdayOccurrenceForYear(b,yy); if (bd === ds) { const born= new Date((b.birthDate||'')+'T12:00:00'); const age=Number.isFinite(born.getTime()) ? yy-born.getFullYear() : null; out.push({ kind: 'birthday', color: 'pink', name: b.name, cat: 'autres', amount: num(b.budget), dueDate: ds, sign: num(b.budget) > 0 ? '-' : '', bidx: i, age, emoji:b.emoji || '🎂' }); } });
     (extra.events || []).forEach((ev, i) => { if (ev.date === ds) out.push({ kind: 'event', color: 'pink', name: ev.name, cat: 'autres', amount: num(ev.amount), dueDate: ds, sign: ev.amount ? '-' : '', eidx: i, note: ev.note, emoji:ev.emoji || '🎉' }); });
     let list = out;
     if (planFilter === 'expense') list = out.filter(x => x.kind === 'expense');
     else if (planFilter === 'income') list = out.filter(x => x.kind === 'income');
     else if (planFilter === 'installment') list = out.filter(x => x.install);
+    else if (planFilter === 'credit') list = out.filter(x => x.install || x.cat === 'credits');
+    else if (planFilter === 'annual') list = out.filter(x => x.annual);
     else if (planFilter === 'birthday') list = out.filter(x => x.kind === 'birthday' || x.kind === 'event');
     // tri : non payé d'abord ; puis retard→proche pour les dépenses
     return list.sort((a, b) => {
@@ -1550,13 +1722,13 @@
   function planRow(ev) {
     const id = (ev.kind === 'expense' || ev.kind === 'income') ? identityOf(ev.ref || { name: ev.name, cat: ev.cat }) : { mark: ev.emoji || (ev.kind === 'birthday' ? '🎂' : '🎉'), cls: 'brand-generic' };
     let badge, bcls;
-    if (ev.kind === 'expense') { const di = dueInfo(ev.ref); badge = ev.paid ? 'Payée' : di.label; bcls = ev.paid ? 'green' : (ev.install ? 'blue' : (expColor(ev.ref) === 'red' ? 'red' : expColor(ev.ref) === 'orange' ? 'orange' : 'green')); }
+    if (ev.kind === 'expense') { const di = dueInfo(ev.ref); badge = ev.paid ? (ev.ref?.creditProjection&&ev.ref.amount<0?'Contrepassée':'Payée') : di.label; bcls = ev.paid ? 'green' : (ev.install ? 'blue' : (expColor(ev.ref) === 'red' ? 'red' : expColor(ev.ref) === 'orange' ? 'orange' : 'green')); }
     else if (ev.kind === 'income') { badge = ev.paid ? 'Reçu' : 'Attendu'; bcls = 'green'; }
     else if (ev.kind === 'birthday') { badge = `Anniversaire${ev.age ? ' · ' + ev.age + ' ans' : ''}`; bcls = 'pink'; }
     else { badge = 'Événement'; bcls = 'pink'; }
     const tpl = ev.ref ? templateOf(ev.ref) : null;
     const sub = ev.kind === 'expense' ? `${esc(CATS[ev.cat] || 'Autres')} · ${freqLabel(tpl)}` : ev.kind === 'income' ? 'Revenu' : (ev.note ? esc(ev.note) : 'Événement personnel');
-    const attr = ev.kind === 'expense' && ev.idx >= 0 ? `data-edit-tx="expense" data-index="${ev.idx}"`
+    const attr = ev.ref?.creditProjection?`data-rc2-credit="${esc(ev.ref.templateId)}"`:ev.kind === 'expense' && ev.idx >= 0 ? `data-edit-tx="expense" data-index="${ev.idx}"`
       : ev.kind === 'income' && ev.idx >= 0 ? `data-edit-tx="income" data-index="${ev.idx}"`
       : ev.bidx != null ? `data-edit-birthday="${ev.bidx}"`
       : ev.eidx != null ? `data-edit-event="${ev.eidx}"` : '';
@@ -1564,15 +1736,15 @@
       <div class="pl-railcol"><span class="pl-dot dot-${ev.color}"></span></div>
       <div class="brandmark pl-logo ${id.cls}">${esc(id.mark)}</div>
       <div class="pl-main"><b>${esc(ev.name || 'Sans libellé')}</b><small>${sub}</small><span class="pl-badge b-${bcls}">${badge}</span></div>
-      <div class="pl-amt when-${ev.color}">${ev.sign}${eur(ev.amount)}</div>
+      <div class="pl-amt when-${ev.color}">${ev.sign}${eur(Math.abs(ev.amount))}</div>
       <span class="pl-chev">›</span>
     </div>`;
   }
   function planSummary() {
     const mo = monthObj(), t = totals(mo);
-    const instMonthly = installmentItems().reduce((s, i) => s + num(i.amount), 0);
+    const instMonthly = installmentItems().reduce((s, i) => s + num(i.monthDue), 0);
     const instCount = installmentItems().length;
-    const engagement = (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0);
+    const engagement = svBaseEngagement(key());
     const incCount = (mo.income || []).length, expCount = (mo.expenses || []).length;
     return { rev: t.tin, dep: t.tex, ech: instMonthly, epg: engagement, incCount, expCount, instCount };
   }
@@ -1616,109 +1788,204 @@
       return `<div class="pl-instcard"><div class="top"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><div style="min-width:0"><div class="nm">${esc(i.name)}</div><div class="mo">${eur(i.amount)} / mois</div></div></div>
         <div class="pl-instbar"><span style="width:${pct}%"></span></div>
         <div class="pl-instfoot"><span>${i.paidCount} / ${i.installments}</span><span>${pct}%</span></div>
-        <div class="pl-instnext">Prochaine : ${i.remainingCount > 0 ? dateLabel(nx) : '— terminé'}</div></div>`;
+        <div class="pl-instnext">Prochaine : ${i.uncertain?'À vérifier':i.next?esc(dateLabel(i.next)):'—'}</div></div>`;
     }).join('')}</div></section>`;
   }
 
   function renderPlanning() {
     setTitle('Planification');
+    const mo = monthObj(), t = totals(mo);
     const last = lastDayOfMonth(year, month);
     const todayD = new Date();
     if (planDay == null || planDay > last) planDay = (todayD.getFullYear() === year && todayD.getMonth() === month) ? todayD.getDate() : 1;
-    const s = planSummary();
 
-    const toolbar = `<div class="pl-toolbar">
-      <div class="pl-search"><span>⌕</span><span>${ML[month]} ${year}</span></div>
-      <button class="pl-add" data-add-event><span>＋</span><b>Ajouter</b></button>
-    </div>`;
-    const summary = `<section class="card"><div class="pl-sum">
-      <div class="m rev"><small>Revenus</small><b>${eur(s.rev)}</b><span class="u">${s.incCount} op.</span></div>
-      <div class="m dep"><small>Dépenses</small><b>${eur(s.dep)}</b><span class="u">${s.expCount} op.</span></div>
-      <div class="m ech"><small>Échéanciers</small><b>${eur(s.ech)}</b><span class="u">${s.instCount} op.</span></div>
-      <div class="m epg"><small>Épargne prévue</small><b>${eur(s.epg)}</b><span class="u">objectif</span></div>
-    </div></section>`;
+    // ---- Bloc 2 : « À venir » (sorties et budgets prévus, non réglés) ----
+    const upList = [];
+    (mo.expenses || []).forEach(r => { if (!r.paid && !r.autoEventExpense) upList.push(num(r.amount)); });
+    extra.birthdays.forEach(b => { const bd = birthdayOccurrenceForYear(b, year); if (bd && bd.slice(0, 7) === key() && num(b.budget) > 0) upList.push(num(b.budget)); });
+    (extra.events || []).forEach(ev => { if (ev.date && ev.date.slice(0, 7) === key() && num(ev.amount) > 0 && !ev.paid) upList.push(num(ev.amount)); });
+    const aVenir = upList.reduce((s, x) => s + x, 0);
+    const revAvenir = Math.max(0, t.tin - t.pin);
+    const evCount = upList.length;
+
+    // Même périmètre d’échéances annuelles que le Bilan, sans annualiser un crédit.
+    const annuals=window.ORION_INTELLIGENCE.advanced(bilanV73(),{omitDecisions:true}).rendezvousAdvanced;
+    const annualTotal=annuals.reduce((sum,a)=>sum+Core.cents(a.amount),0)/100;
+    const reserved=annuals.reduce((sum,a)=>sum+Core.cents(a.allocated),0)/100;
+    const remainToPlan=annuals.reduce((sum,a)=>sum+Core.cents(a.remaining),0)/100;
+    const securityReserve=(extra.pockets||[]).some(p=>p.security||p===securityPocket());
+    const reservedPct=annualTotal>0?Math.round(reserved/annualTotal*100):0;
+    const monthlyEq=remainToPlan/12;
+    // ---- Palette spec (scopée .pl-premium) : classes couleur par type ----
+    const typeClass = ev => ev.kind === 'income' ? 'c-rev' : ev.kind === 'birthday' || ev.kind === 'event' ? 'c-ann' : ev.annual ? 'c-year' : (ev.install || ev.cat === 'credits') ? 'c-cred' : 'c-dep';
+
+    // ---- Bloc 1 : toolbar ----
+    const toolbar = `<div class="pl-top"><button type="button" class="pl-addbtn" data-add-event><span aria-hidden="true">＋</span> Ajouter</button></div>`;
+
+    // ---- Bloc 2 rendu ----
+    const heroCard = `<section class="pl-hero">
+      <div class="pl-hero-head"><span>À venir · ${ML[month].toLowerCase()}</span></div>
+      <div class="pl-hero-amt">${eur(aVenir)}</div>
+      <div class="pl-hero-sub">Sorties et budgets prévus à venir</div>
+      <div class="pl-hero-sep"></div>
+      <div class="pl-hero-metrics">
+        <div><small>Revenus à venir</small><b>${eur(revAvenir)}</b></div>
+        <div><small>Événements à venir</small><b>${evCount}</b></div>
+      </div>
+    </section>`;
+
+    // ---- Bloc 3 : calendrier (vues Jour/Semaine/Mois) + filtres ----
     const seg = `<div class="pl-seg">
       <button class="${planView === 'day' ? 'active' : ''}" data-plan-view="day">Jour</button>
       <button class="${planView === 'week' ? 'active' : ''}" data-plan-view="week">Semaine</button>
       <button class="${planView === 'month' ? 'active' : ''}" data-plan-view="month">Mois</button>
     </div>`;
-    const chip = (id, label, color) => `<button class="pl-chip ${planFilter === id ? 'active' : ''}" data-plan-filter="${id}">${color ? `<span class="ic i-${color}"></span>` : ''}${label}</button>`;
-    const chips = `<div class="pl-chips">${chip('all', 'Tout')}${chip('expense', 'Dépenses', 'red')}${chip('income', 'Revenus', 'green')}${chip('installment', 'Échéanciers', 'blue')}${chip('birthday', 'Anniversaires', 'pink')}</div>`;
+    const chip = (id, label, color) => `<button class="pl-chip ${planFilter === id ? 'active' : ''}" data-plan-filter="${id}">${color ? `<span class="pl-chip-dot ${color}"></span>` : ''}${label}</button>`;
+    const chips = `<div class="pl-chips">${chip('all', 'Tout')}${chip('expense', 'Dépenses', 'c-dep')}${chip('income', 'Revenus', 'c-rev')}${chip('credit', 'Crédits', 'c-cred')}${chip('birthday', 'Anniversaires', 'c-ann')}${chip('annual', 'Annuelles', 'c-year')}</div>`;
 
-    let body = '';
-    if (planView === 'day') {
-      const center = new Date(year, month, planDay);
-      const ds = iso(year, month, planDay);
-      const items = planItemsForISO(ds);
-      const shown = items.slice(0, 6);
-      const dayLabel = center.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
-      body = `${planStrip(center)}
-        <section class="card">
-          <div class="pl-tl-head"><h2>${dayLabel}</h2><button class="pl-today-btn" data-plan-today>◎ Aujourd’hui</button></div>
-          ${shown.length ? shown.map(planRow).join('') : '<div class="empty">Aucun événement ce jour.<br><button class="link" data-add-event style="margin-top:8px">＋ Ajouter un événement</button></div>'}
-          ${items.length > 6 ? `<button class="link pl-voir" data-plan-day-detail="${planDay}">Voir les ${items.length} opérations ›</button>` : ''}
-        </section>
-        ${planEchCards()}`;
-    } else if (planView === 'week') {
-      const center = new Date(year, month, planDay);
-      const dow = (center.getDay() + 6) % 7; const monday = new Date(center); monday.setDate(center.getDate() - dow);
-      let din = 0, dout = 0, groups = '';
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(monday); d.setDate(monday.getDate() + i);
-        const ds = iso(d.getFullYear(), d.getMonth(), d.getDate());
-        const items = planItemsForISO(ds);
-        items.forEach(x => { if (x.sign === '+') din += x.amount; else if (x.sign === '-') dout += x.amount; });
-        if (items.length) groups += `<div class="pl-wday"><div class="pl-wday-h">${d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' })}</div>${items.map(planRow).join('')}</div>`;
-      }
-      const wkLabel = `${monday.getDate()} – ${new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6).getDate()} ${ML[new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6).getMonth()].toLowerCase()}`;
-      body = `${planStrip(center)}
-        <section class="card"><div class="pl-weeksum">
-          <div class="w in"><small>Entrées</small><b>+${eur(din)}</b></div>
-          <div class="w out"><small>Sorties</small><b>-${eur(dout)}</b></div>
-          <div class="w net"><small>Net prévu</small><b>${din - dout >= 0 ? '+' : ''}${eur(din - dout)}</b></div>
-        </div></section>
-        <section class="card"><div class="pl-tl-head"><h2 style="text-transform:none">Semaine du ${wkLabel}</h2><button class="pl-today-btn" data-plan-today>◎ Aujourd’hui</button></div>
-          ${groups || '<div class="empty">Aucun événement cette semaine.</div>'}</section>`;
-    } else {
-      // MOIS
-      const first = (new Date(year, month, 1).getDay() + 6) % 7;
-      let cells = '';
+    let calInner = '', periodTitle = '', periodItems = [];
+    if (planView === 'month') {
+      const firstDow = (new Date(year, month, 1).getDay() + 6) % 7;
       const prevLast = lastDayOfMonth(month === 0 ? year - 1 : year, (month + 11) % 12);
-      for (let i = 0; i < first; i++) cells += `<div class="pl-cell other"><span class="dn">${prevLast - first + i + 1}</span><span class="pl-cd"></span></div>`;
+      let cells = '';
+      for (let i = 0; i < firstDow; i++) cells += `<div class="pl-cell out"><span class="dn">${prevLast - firstDow + i + 1}</span></div>`;
       for (let d = 1; d <= last; d++) {
         const ds = iso(year, month, d);
         const dots = planColorsForISO(ds);
         const isToday = todayD.getFullYear() === year && todayD.getMonth() === month && todayD.getDate() === d;
-        cells += `<div class="pl-cell clickable ${isToday ? 'today' : ''}" data-day="${d}"><span class="dn">${d}</span><span class="pl-cd">${dots.map(c => `<i class="i-${c}"></i>`).join('')}</span></div>`;
+        const sel = d === planDay;
+        cells += `<button type="button" class="pl-cell ${sel ? 'sel' : ''} ${isToday ? 'today' : ''}" ${isToday?'aria-current="date"':''} aria-label="${esc(dateLabelLong(ds))}" data-plan-cursor="${ds}"><span class="dn">${d}</span><span class="pl-cd" aria-hidden="true">${dots.map(c => `<i class="dot ${c}"></i>`).join('')}</span></button>`;
       }
-      const upcoming = projectRange(31).filter(r => !r.isBirthday && !r.paid).slice(0, 6);
-      body = `<section class="card pl-cal">
-        <div class="cal-head"><button data-plan-shift="-1">‹</button><b>${ML[month]} ${year}</b><button data-plan-shift="1">›</button></div>
-        <div class="pl-grid">${['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'].map(x => `<span class="wk">${x}</span>`).join('')}${cells}</div>
-        <div class="pl-legend"><span><i class="i-green"></i>Revenus</span><span><i class="i-red"></i>Dépenses</span><span><i class="i-blue"></i>Échéanciers</span><span><i class="i-pink"></i>Anniversaires</span></div>
-      </section>
-      ${upcoming.length ? `<section class="card"><div class="sec-head"><h2>À venir ce mois-ci</h2></div>
-        <div class="pl-up">${upcoming.map(r => { const br = identityOf(r); return `<div class="pl-upcard clickable" data-edit-tx="expense" data-index="${(monthObj().expenses || []).indexOf(r)}"><div class="brandmark ${br.cls}">${esc(br.mark)}</div><b>${esc(r.name)}</b><small>${dueInfo(r).label}</small><span class="a">-${eur(r.amount)}</span></div>`; }).join('')}</div></section>` : ''}
-      ${planEchCards()}`;
+      calInner = `<div class="pl-calhead"><button data-plan-shift="-1">‹</button><b>${ML[month]} ${year}</b><button data-plan-shift="1">›</button></div>
+        ${seg}
+        <div class="pl-grid">${['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map(x => `<span class="wk">${x}</span>`).join('')}${cells}</div>
+        <button class="pl-today" data-plan-today>◎ Aujourd’hui</button>
+        ${chips}`;
+      periodTitle = `Ce mois`;
+      for (let d = 1; d <= last; d++) periodItems.push(...planItemsForISO(iso(year, month, d)));
+    } else {
+      const center = new Date(year, month, planDay);
+      const dow = (center.getDay() + 6) % 7; const monday = new Date(center); monday.setDate(center.getDate() - dow);
+      let strip = '';
+      for (let i = 0; i < 7; i++) {
+        const dd = new Date(monday); dd.setDate(monday.getDate() + i);
+        const ds = iso(dd.getFullYear(), dd.getMonth(), dd.getDate());
+        const inMonth = dd.getMonth() === month && dd.getFullYear() === year;
+        const sel = planView === 'day' && dd.getDate() === planDay && inMonth;
+        const isToday = dd.getFullYear() === todayD.getFullYear() && dd.getMonth() === todayD.getMonth() && dd.getDate() === todayD.getDate();
+        const dots = planColorsForISO(ds);
+        strip += `<button type="button" class="pl-day ${sel ? 'sel' : ''} ${isToday ? 'today' : ''} ${inMonth ? '' : 'out'}" ${isToday?'aria-current="date"':''} aria-label="${esc(dateLabelLong(ds))}" data-plan-cursor="${ds}">
+          <span class="wd">${['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'][i]}</span><span class="dn">${dd.getDate()}</span>
+          <span class="pl-daydots">${dots.map(c => `<i class="dot ${c}"></i>`).join('')}</span></button>`;
+      }
+      calInner = `<div class="pl-calhead"><button data-plan-shift="-1">‹</button><b>${ML[month]} ${year}</b><button data-plan-shift="1">›</button></div>
+        ${seg}
+        <div class="pl-stripwrap"><button class="pl-nav" data-plan-shift="-1">‹</button><div class="pl-strip">${strip}</div><button class="pl-nav" data-plan-shift="1">›</button></div>
+        <button class="pl-today" data-plan-today>◎ Aujourd’hui</button>
+        ${chips}`;
+      if (planView === 'day') {
+        periodItems = planItemsForISO(iso(year, month, planDay));
+        periodTitle = center.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+      } else {
+        for (let i = 0; i < 7; i++) { const dd = new Date(monday); dd.setDate(monday.getDate() + i); planItemsForISO(iso(dd.getFullYear(), dd.getMonth(), dd.getDate())).forEach(x => periodItems.push(x)); }
+        periodTitle = 'Cette semaine';
+      }
     }
+    const calCard = `<section class="pl-card pl-cal">${calInner}</section>`;
 
-    const ins = planInsights();
-    const insBlock = ins.length ? `<section class="card">${ins.map(i => `<div class="pl-ins"><span class="ic">${i.icon}</span><span>${i.text}</span></div>`).join('')}</section>` : '';
-
-    // Prévisions (horizon financier) — distinct de la navigation calendrier
-    const rangeItems = projectRange(planningRange);
-    const heavy = heavyMonthsAhead();
-    const annualMonthly = annualItems().reduce((s, a) => s + a.monthly, 0);
-    const prevBlock = `<section class="card"><div class="sec-head"><h2>Prévisions</h2></div>
-      <div class="pl-range">${[[30,'30 j'],[90,'90 j'],[182,'6 mois'],[365,'12 mois']].map(([d,l]) => `<button data-range="${d}" class="${planningRange===d?'active':''}">${l}</button>`).join('')}</div>
-      <div class="metric-grid" style="margin-top:10px"><div class="metric"><small>Total prévu</small><b>${eur(rangeItems.reduce((s,r)=>s+num(r.amount),0))}</b></div><div class="metric"><small>Événements</small><b>${rangeItems.length}</b></div></div>
-      ${heavy.length ? `<div class="insight" style="margin-top:10px" data-plan-goto="${heavy[0].key}"><b>${heavy[0].label} sera un mois chargé</b> : ${eur(heavy[0].planned)} prévus · moyenne ${eur(heavy[0].avg)} (+${heavy[0].pct}%).</div>` : ''}
-      ${annualMonthly > 0 ? `<div class="insight annual-box" style="margin-top:10px">Pour absorber tes dépenses non mensuelles → prévoir <b>${eur(annualMonthly)}/mois</b>.</div>` : ''}
+    // ---- Bloc 4 : événements de la période ----
+    const periodRow = ev => {
+      const cls = typeClass(ev);
+      const personal = ev.kind === 'birthday' || ev.kind === 'event';
+      const glyph = personal ? (ev.emoji || (ev.kind === 'birthday' ? '🎂' : '🎉')) : (CAT_EMOJI[ev.cat] || '✨');
+      const sub = ev.kind === 'expense' ? `${esc(CATS[ev.cat] || 'Autres')}` : ev.kind === 'income' ? 'Revenu' : (ev.note ? esc(ev.note) : 'Événement personnel');
+      const attr = ev.ref && ev.ref.creditProjection ? `data-rc2-credit="${esc(ev.ref.templateId)}"` : ev.kind === 'expense' && ev.idx >= 0 ? `data-edit-tx="expense" data-index="${ev.idx}"` : ev.kind === 'income' && ev.idx >= 0 ? `data-edit-tx="income" data-index="${ev.idx}"` : ev.bidx != null ? `data-edit-birthday="${ev.bidx}"` : ev.eidx != null ? `data-edit-event="${ev.eidx}"` : '';
+      return `<div class="pl-ev ${attr ? 'clickable' : ''}" ${attr}>
+        <span class="pl-ev-ico ${personal ? 'perso' : ''}">${esc(glyph)}</span>
+        <div class="pl-ev-main"><small class="pl-ev-date ${cls}">${dateLabel(ev.dueDate)}</small><b>${esc(ev.name || 'Sans libellé')}</b><small>${sub}</small></div>
+        <strong class="pl-ev-amt ${cls}">${ev.sign || ''}${eur(Math.abs(ev.amount))}</strong>
+      </div>`;
+    };
+    const eventsCard = `<section class="pl-card">
+      <div class="pl-cardhead"><h2 style="text-transform:${planView === 'day' ? 'capitalize' : 'none'}">${esc(periodTitle)}</h2><span class="pl-count">${periodItems.length}</span></div>
+      ${periodItems.length ? periodItems.map(periodRow).join('') : `<div class="pl-empty">Aucun événement prévu.<br><button class="pl-link" data-add-event>＋ Ajouter un événement</button></div>`}
     </section>`;
 
-    $('#view').innerHTML = `<div class="stack pl-page">
-      ${toolbar}${summary}${seg}${chips}${insBlock}${body}${prevBlock}
+    // ---- Bloc 5 : prochaines échéances ----
+    const nextDue = projectRange(90).filter(r => !r.paid && !r.isBirthday && !r.isEvent).sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+    const plExpanded = localStorage.getItem('orion_pl_due_expanded') === '1';
+    const dueShown = plExpanded ? nextDue : nextDue.slice(0, 3);
+    const dueRow = r => { const ip=instProgress(r); const credit=r.cat==='credits'||!!ip;
+      const attr=r.creditProjection?`data-rc2-credit="${esc(r.templateId)}"`:`data-plan-cursor="${esc(r.dueDate)}"`;
+      return `<button type="button" class="pl-due clickable" ${attr}>
+      <span class="pl-due-date">${esc(dateLabel(r.dueDate))}</span>
+      <span class="pl-due-main"><b>${esc(r.name)}</b><small>${esc(CATS[r.cat]||'Autres')}${ip?` · Échéance ${ip.n}/${ip.tot}`:''}</small></span>
+      <strong class="pl-due-amt ${credit?'c-cred':'c-dep'}">-${eur(r.amount)}</strong></button>`; };
+    const dueCard = nextDue.length ? `<section class="pl-card">
+      <div class="pl-cardhead"><h2>Prochaines échéances</h2>${nextDue.length > 3 ? `<button class="pl-link" data-pl-due-toggle>${plExpanded ? 'Réduire' : 'Voir tout ›'}</button>` : ''}</div>
+      ${dueShown.map(dueRow).join('')}
+    </section>` : '';
+
+    // ---- Bloc 6 rendu — fidèle au prototype ChatGPT (icônes vectorielles, carte blanche, réserve de sécurité à part) ----
+    const fmtNb = s => s.replace(/[  ]/g, ' '); // espace de milliers visible (comme le prototype)
+    const eur0 = v => fmtNb(Math.round(num(v)).toLocaleString('fr-FR')) + ' €';
+    const ANT_ICONS = {
+      shield: '<path d="M12 3 5 5.5V11c0 4 2.9 6.9 7 8.2 4.1-1.3 7-4.2 7-8.2V5.5L12 3Z"/>',
+      plane: '<path d="M21 15v-1.8l-7.5-4.6V3.4a1.5 1.5 0 0 0-3 0v5.2L3 13.2V15l7.5-2.3V17l-1.9 1.4V20l2.9-.9 2.9.9v-1.6L13.5 17v-4.3L21 15Z"/>',
+      car: '<path d="M5 12l1.3-3.6A2 2 0 0 1 8.2 7h7.6a2 2 0 0 1 1.9 1.4L19 12v4h-1.6a1.7 1.7 0 0 1-3.3 0H8.9a1.7 1.7 0 0 1-3.3 0H5v-4Z"/><circle cx="8" cy="16" r="1.4"/><circle cx="16" cy="16" r="1.4"/>',
+      home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-5h-6v5H5a1 1 0 0 1-1-1v-8Z"/>',
+      card: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/>',
+      heart: '<path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 7a3.5 3.5 0 0 1 7 3.5C19 15.5 12 20 12 20Z"/>',
+      tv: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 3l4 3 4-3"/>',
+      calendar: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 9h16M8 3v4M16 3v4"/>'
+    };
+    const antIcon = (name, cat) => { const n = (name || '').toLowerCase(); if (/vacance|voyage|avion|s[ée]jour/.test(n)) return 'plane'; if (/assur/.test(n)) return 'shield'; if (/entretien|voiture|auto|v[ée]hicule|r[ée]vision|cont[rô]le/.test(n)) return 'car'; return ({ assurances: 'shield', transport: 'car', loisirs: 'plane', logement: 'home', credits: 'card', sante: 'heart', abonnements: 'tv' })[cat] || 'calendar'; };
+    const fullDate = ds => { const d = new Date(ds + 'T12:00:00'); return Number.isFinite(d.getTime()) ? d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }) : ''; };
+    const antRow = a => `<div class="ant-row">
+      <span class="ant-ico"><svg viewBox="0 0 24 24" fill="none" stroke="#087454" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">${ANT_ICONS[antIcon(a.name, a.cat)]}</svg></span>
+      <div class="ant-row-main"><b>${esc(a.name)}</b><small>${esc(fullDate(a.date))}${a.dueInDays<0?' · En retard':''}</small></div>
+      <strong class="ant-row-amt">${eur(a.amount)}</strong>
     </div>`;
+    const demoMode = localStorage.getItem('orion_demo_mode') === '1';
+    const anticipCard = annualTotal > 0 ? `<section class="pl-anticip">
+      <h2 class="ant-title">Anticiper mes dépenses</h2>
+      <div class="ant-sub">Les 12 prochains mois${annuals.some(x=>x.dueInDays<0)?' et échéances en retard':''}${demoMode ? ' · Exemple fictif' : ''}</div>
+      <div class="ant-card">
+        <div class="ant-total-lbl">Dépenses à anticiper</div>
+        <div class="ant-total">${fmtNb(eur(annualTotal))}</div>
+        <div class="ant-subcards">
+          <div class="ant-subcard spec"><small>Réservé spécifiquement</small><b>${eur(reserved)}</b></div>
+          <div class="ant-subcard rest"><small>Reste à prévoir</small><b>${eur(remainToPlan)}</b></div>
+        </div>
+        <div class="ant-bar"><span style="width:${Math.max(reservedPct, reserved > 0 ? 4 : 0)}%"></span></div>
+        <div class="ant-list">${annuals.map(antRow).join('')}</div>
+        <div class="ant-sep"></div>
+        <div class="ant-eq-lbl">Équivalent mensuel moyen</div>
+        <div class="ant-eq">${eur(monthlyEq)}/mois</div>
+        <div class="ant-note">Cette moyenne ne garantit pas que chaque échéance sera couverte à temps.</div>
+      </div>
+      ${securityReserve > 0 ? `<div class="ant-security">
+        <span class="ant-security-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#087454" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3 5 5.5V11c0 4 2.9 6.9 7 8.2 4.1-1.3 7-4.2 7-8.2V5.5L12 3Z"/><path d="m9 11 2 2 4-4"/></svg></span>
+        <div><b>Réserve de sécurité protégée</b><small>Elle reste indépendante des dépenses annuelles, sauf affectation explicite.</small></div>
+      </div>` : ''}
+    </section>` : `<section class="pl-card pl-anticip"><h2>Anticiper mes dépenses</h2><p class="ant-note">Aucune dépense annuelle à venir identifiée. Les crédits et paiements fractionnés restent dans les échéances.</p></section>`;
+
+    // ---- Bloc 7 : conseil ORION ----
+    const ins = planInsights();
+    const adviceCard = ins.length ? `<section class="pl-card pl-advice"><h2>✦ Conseil ORION</h2><p>${ins[0].text}</p>${ins.length > 1 ? `<p class="pl-advice-cta">${esc(ins[1].text)}</p>` : ''}</section>` : '';
+
+    $('#view').innerHTML = `<main class="pl-premium">
+      ${toolbar}
+      ${heroCard}
+      ${calCard}
+      ${eventsCard}
+      ${dueCard}
+      ${anticipCard}
+      ${adviceCard}
+    </main>`;
+
+    const dueToggle = $('#view').querySelector('[data-pl-due-toggle]');
+    if (dueToggle) dueToggle.addEventListener('click', () => { localStorage.setItem('orion_pl_due_expanded', plExpanded ? '0' : '1'); render(); });
   }
 
   /* =====================================================================
@@ -1836,151 +2103,248 @@
 
   function renderAnalysis() {
     setTitle('Analyse');
-    const E = analysisEngine(anPeriod);
-    const green = 'var(--an-green)', red = 'var(--an-red)', blue = 'var(--an-blue)';
+    const eu = v => Math.round(num(v)).toLocaleString('fr-FR').replace(/[  ]/g, ' ') + ' €';
+    const sum = a => a.reduce((x, y) => x + num(y), 0);
+    const demoMode = localStorage.getItem('orion_demo_mode') === '1';
 
-    // En-tête période
-    const P = [['month', 'Mois actuel'], ['3m', '3 mois'], ['6m', '6 mois'], ['year', 'Année'], ['12m', '12 mois'], ['all', 'Tout']];
-    const periods = `<div class="an-periods">${P.map(([id, l]) => `<button class="an-per ${anPeriod === id ? 'active' : ''}" data-an-period="${id}">${l}</button>`).join('')}</div>`;
-    const yearsWithData = [...new Set(Object.keys(budget.monthlyData).map(k => +k.slice(0, 4)))].sort();
-    const yNav = (anPeriod === 'year') ? `<div class="an-yearnav"><button data-an-year="-1" ${(anYear || year) <= (yearsWithData[0] || year) ? 'disabled style=opacity:.3' : ''}>‹</button><b>${anYear || year}</b><button data-an-year="1" ${(anYear || year) >= year ? 'disabled style=opacity:.3' : ''}>›</button></div>` : '';
+    // Série mensuelle réelle d'une année (revenus reçus, dépenses réglées) — virements internes exclus (hors bgt4).
+    function monthlySeries(yr) {
+      const now = new Date();
+      const upto = yr === now.getFullYear() ? now.getMonth() : yr < now.getFullYear() ? 11 : -1;
+      const inc = [], exp = [], labels = [], keys = [], has = [], catsM = [];
+      for (let m = 0; m <= upto; m++) {
+        const k = `${yr}-${p2(m + 1)}`, a = anMonthAgg(k), stored=budget.monthlyData[k];
+        // Planned rows alone do not establish received/paid activity; explicit paid zero is known.
+        const observed=[...(stored?.income || []),...(stored?.expenses || [])].some(row=>row.paid===true);
+        inc.push(a.income); exp.push(a.expense); labels.push(ML[m].slice(0, 3));
+        keys.push(k); has.push(observed); catsM.push(a.cats || {});
+      }
+      return { inc, exp, labels, keys, has, catsM };
+    }
 
-    // Libellé de portée
-    let scope;
-    if (anPeriod === 'month') scope = `Mois actuel — ${ML[month]} ${year}`;
-    else if (anPeriod === 'year') scope = `Année ${anYear || year}` + ((anYear || year) === year ? ` — janv. à ${ML[month].toLowerCase()}` : '');
-    else if (anPeriod === 'all') scope = `Depuis le début (${anMonthLabel(E.firstKey)})`;
-    else { const lbl = { '3m': '3 derniers mois', '6m': '6 derniers mois', '12m': '12 derniers mois' }[anPeriod]; scope = `${lbl} — ${anMonthLabel(E.keys[0])} à ${anMonthLabel(E.keys[E.keys.length - 1])}`; }
-
-    // Cas zéro donnée
-    if (!E.avail.length) {
-      $('#view').innerHTML = `<div class="stack an-page"><p class="an-sub">Comprendre pour mieux décider.</p>${periods}${yNav}
-        <section class="card"><div class="empty">Pas encore assez de données pour analyser cette période.<br><button class="link" data-page="transactions" style="margin-top:8px">Ajoute tes revenus et dépenses pour commencer ›</button></div></section></div>`;
+    const selY = anYear || year;
+    const sY = monthlySeries(selY);
+    const pYr = selY - 1;
+    const pY = monthlySeries(pYr);
+    if (!sY.has.some(Boolean)) {
+      const yearsWithData0 = [...new Set(Object.keys(budget.monthlyData).map(k => +k.slice(0, 4)))].sort();
+      $('#view').innerHTML = `<main class="an2-premium">${yearSelector(yearsWithData0, selY)}<section class="an2-card"><div class="an2-empty">Pas encore de données pour ${selY}.<br><button class="an2-link" data-go="transactions">Ajoute tes revenus et dépenses ›</button></div></section></main>`;
       return;
     }
 
-    // Deltas (sens financier)
-    const dRev = E.prev.has ? anDelta(E.incomeReal, E.prev.income, false) : null;
-    const dDep = E.prev.has ? anDelta(E.expenseReal, E.prev.expense, true) : null;
-    const dCons = E.prev.has ? anDelta(E.saved, E.prev.saved, false) : null;
-    const dRatePts = E.prev.has ? Math.round((E.retention - E.prev.retention) * 10) / 10 : null;
-    const dHtml = (d, extra = '') => d ? `<span class="d ${d.cls}">${d.arrow} ${d.pct > 0 ? '+' : ''}${d.pct}%${extra}</span>` : '';
+    // Fenêtre affichée (range) sur l'année sélectionnée
+    const nShow = Math.max(1, Math.min(anRange, sY.inc.length));
+    const sl = a => a.slice(a.length - nShow);
+    const eS = sl(sY.exp), iS = sl(sY.inc), labs = sl(sY.labels), ks = sl(sY.keys), hS = sl(sY.has);
+    const net = iS.map((v, i) => v - eS[i]);
+    const monthIdx = ks.map(k => +k.slice(5, 7) - 1);
+    // Année précédente, mêmes mois (périodes équivalentes)
+    const pExp = monthIdx.map(mi => pY.exp[mi] || 0), pInc = monthIdx.map(mi => pY.inc[mi] || 0);
+    const pNet = pInc.map((v, i) => v - pExp[i]);
+    const pHas = monthIdx.map(mi=>!!pY.has[mi]);
+    const pHasShown = pHas.some(Boolean);
+    const common = hS.map((h,i)=>h&&pHas[i]);
 
-    // Sur 100 € reçus
-    const depPct = E.incomeReal ? Math.round((E.expenseReal / E.incomeReal) * 100) : 0;
-    const savPct = E.incomeReal ? Math.round((E.realizedSav / E.incomeReal) * 100) : 0;
-    const dispoPct = Math.max(0, 100 - depPct - savPct);
+    const metricArr = anMetric === 'Dépenses' ? eS : anMetric === 'Revenus' ? iS : net;
+    const pMetric = anMetric === 'Dépenses' ? pExp : anMetric === 'Revenus' ? pInc : pNet;
+    const compareOn = anCompare && pHasShown;
 
-    // Situation
-    const situ = `<section class="card">
-      <div class="an-situ-head"><h2>Ta situation · ${esc(scope)}</h2><span class="i" data-an-help>i</span></div>
-      <div class="an-kpis">
-        <div class="an-kpi rev"><small>Revenus reçus</small><b>${eur(E.incomeReal)}</b>${dHtml(dRev)}</div>
-        <div class="an-kpi dep"><small>Dépenses réelles</small><b>${eur(E.expenseReal)}</b>${dHtml(dDep)}</div>
-        <div class="an-kpi cons"><small>Conservé</small><b>${eur(E.saved)}</b>${dHtml(dCons)}</div>
-        <div class="an-kpi rate"><small>Taux conservation</small><b>${Math.round(E.retention)}%</b>${dRatePts != null && dRatePts !== 0 ? `<span class="d ${dRatePts > 0 ? 'pos' : 'neg'}">${dRatePts > 0 ? '+' : ''}${dRatePts} pts</span>` : ''}</div>
-      </div>
-      <div class="an-100"><div class="an-100-bar"><i class="dep" style="width:${depPct}%"></i><i class="sav" style="width:${savPct}%"></i><i class="dispo" style="width:${dispoPct}%"></i></div>
-        <div class="an-100-leg"><span><i style="background:var(--an-red)"></i>Dépenses<b>${depPct} €</b></span><span><i style="background:var(--an-blue)"></i>Épargne<b>${savPct} €</b></span><span><i style="background:#cfe9db"></i>Disponible<b>${dispoPct} €</b></span></div>
-        <div class="an-sub" style="margin-top:6px">Sur 100 € reçus</div>
-      </div></section>`;
+    // Totaux année entière (hero)
+    const incTot = sum(sY.inc), expTot = sum(sY.exp), netTot = incTot - expTot;
 
-    // Graphique
-    const pts = anChartPoints(E);
-    const legBtn = (k, col, lab) => `<button class="${anHidden[k] ? 'off' : ''}" data-an-toggle="${k}"><i style="background:${col}"></i>${lab}</button>`;
-    const chart = `<section class="card">
-      <div class="an-chart-head"><h2>Évolution ${anPeriod === 'month' ? 'ce mois' : anPeriod === 'year' ? "sur l'année " + (anYear || year) : 'de tes finances'}</h2></div>
-      <div class="an-legend">${legBtn('income', green, 'Revenus')}${legBtn('expense', red, 'Dépenses')}${legBtn('saved', blue, 'Conservé')}</div>
-      ${anLineChart(pts)}
-      ${E.firstKey.slice(0, 7) > E.keys[0] && anPeriod !== 'month' ? `<div class="an-sub" style="margin-top:6px">Données disponibles depuis ${anMonthLabel(E.firstKey)}.</div>` : ''}
-    </section>`;
+    // Catégories réelles sur la fenêtre affichée
+    const catsAgg = Object.create(null);
+    ks.forEach(k => { const c = anMonthAgg(k).cats; for (const x in c) catsAgg[x] = (catsAgg[x] || 0) + num(c[x]); });
+    const catKeys = Object.keys(catsAgg).filter(c => catsAgg[c] > 0).sort((a, b) => catsAgg[b] - catsAgg[a]);
+    const settledDetails = () => {
+      const rows = ks.slice().reverse().flatMap(k => (budget.monthlyData[k]?.expenses || [])
+        .filter(row => row.paid === true).map(row => ({row, k})));
+      return rows.length ? rows.map(({row, k}) =>
+        `<div class="an2-catrow" data-an2-settled><div class="an2-catmid"><b>${esc(row.name || 'Sans libellé')}</b><small>${esc(row.paidDate || 'Mois ' + k)}</small></div><div class="an2-catright"><div class="an2-catval">${eur(num(row.amount))}</div><small>${esc(CATS[row.cat] || 'Autres')}</small></div></div>`).join('')
+        : '<div class="an2-empty">Aucune dépense réglée sur la période.</div>';
+    };
+    const catTop = catKeys.slice(0, 5); const catOther = catKeys.slice(5).reduce((s, c) => s + catsAgg[c], 0);
+    const catTot = sum(catKeys.map(c => catsAgg[c])) || 1;
 
-    // Où part ton argent
-    const catKeys = Object.keys(E.cats).sort((a, b) => E.cats[b] - E.cats[a]);
-    const top = catKeys.slice(0, 5); const othersVal = catKeys.slice(5).reduce((s, c) => s + E.cats[c], 0);
-    const catMax = Math.max(1, ...top.map(c => E.cats[c]), othersVal);
-    const totCat = catKeys.reduce((s, c) => s + E.cats[c], 0) || 1;
-    const catRow = (c, val, color, clickable) => `<div class="an-cat ${clickable ? 'clickable' : ''}" ${clickable ? `data-an-cat="${esc(c)}"` : ''}>
-      <span class="dotc" style="background:${color}"></span>
-      <div class="cn"><b>${clickable ? esc(CATS[c] || c) : 'Autres'}</b><div class="track"><span style="width:${Math.round((val / catMax) * 100)}%;background:${color}"></span></div></div>
-      <div class="cv"><b>${eur(val)}</b><small>${Math.round((val / totCat) * 100)} %</small></div>${clickable ? '<span class="chev">›</span>' : ''}</div>`;
-    const donutItems = top.map(c => ({ key:c, label:CATS[c] || c, val:E.cats[c], color:COLORS[c] || '#5f8aa8' }));
-    if (othersVal > 0) donutItems.push({ key:'autres_group', label:'Autres', val:othersVal, color:'#c2ccc6' });
-    let donutPos = 0;
-    const donutStops = donutItems.map(x => { const a = donutPos; donutPos += (x.val / totCat) * 100; return `${x.color} ${a.toFixed(2)}% ${donutPos.toFixed(2)}%`; }).join(',');
-    const where = `<section class="card an-where"><div class="sec-head"><div><h2>Où part ton argent ?</h2><small>Répartition des dépenses (${eur(E.expenseReal)})</small></div></div>
-      <div class="an-donut-layout">
-        <div class="an-donut" style="background:conic-gradient(${donutStops || '#e7eee9 0 100%'})"><div class="an-donut-hole"><b>${eur(E.expenseReal)}</b><small>dépensés</small></div></div>
-        <div class="an-donut-legend">${donutItems.map(x => `<button ${x.key !== 'autres_group' ? `data-an-cat="${esc(x.key)}"` : ''}><i style="background:${x.color}"></i><span>${esc(x.label)}</span><b>${Math.round((x.val/totCat)*100)} %</b></button>`).join('')}</div>
-      </div></section>`;
-
-    // Comparaison période précédente
-    const cmp = E.prev.has ? `<section class="card"><div class="sec-head"><h2>Vs période précédente</h2></div>
-      <div class="an-cmp">
-        <div class="c"><small>Revenus</small><b class="${dRev ? dRev.cls : 'muted'}">${dRev ? (dRev.pct > 0 ? '+' : '') + dRev.pct + '%' : '—'}</b></div>
-        <div class="c"><small>Dépenses</small><b class="${dDep ? dDep.cls : 'muted'}">${dDep ? (dDep.pct > 0 ? '+' : '') + dDep.pct + '%' : '—'}</b></div>
-        <div class="c"><small>Conservé</small><b class="${dCons ? dCons.cls : 'muted'}">${dCons ? (dCons.pct > 0 ? '+' : '') + dCons.pct + '%' : '—'}</b></div>
-        <div class="c"><small>Taux</small><b class="${dRatePts > 0 ? 'pos' : dRatePts < 0 ? 'neg' : 'muted'}">${dRatePts != null ? (dRatePts > 0 ? '+' : '') + dRatePts + ' pts' : '—'}</b></div>
-      </div></section>` : '';
-
-    // Cartes marquantes (multi-mois)
-    const marks = (E.avail.length >= 2 && E.best && E.worst && E.bestRate) ? `<section class="card"><div class="sec-head"><h2>Ce qui a marqué la période</h2></div>
-      <div class="an-marks">
-        <div class="an-mark good clickable" data-an-month="${E.best.key}"><small>Meilleur mois</small><b>${anMonthLabel(E.best.key, true)}</b><div class="v">${eur(E.best.saved)} conservés</div></div>
-        <div class="an-mark bad clickable" data-an-month="${E.worst.key}"><small>Plus coûteux</small><b>${anMonthLabel(E.worst.key, true)}</b><div class="v">${eur(E.worst.expense)} dépensés</div></div>
-        <div class="an-mark blue clickable" data-an-month="${E.bestRate.key}"><small>Meilleur taux</small><b>${anMonthLabel(E.bestRate.key, true)}</b><div class="v">${Math.round(E.bestRate.income > 0 ? E.bestRate.saved / E.bestRate.income * 100 : 0)} %</div></div>
-      </div></section>` : '';
-
-    // Ce qui a changé (max 3) + Budget Orion a détecté (max 3)
-    const changed = anChanges(E).slice(0, 3);
-    const insights = anInsights(E).slice(0, 3);
-    const changedCard = changed.length ? `<section class="card"><div class="sec-head"><h2>Ce qui a changé</h2></div>
-      ${changed.map(c => `<div class="an-ins ${c.dir}" ${c.cat ? `data-an-cat="${esc(c.cat)}"` : ''} ${c.cat ? 'style=cursor:pointer' : ''}><span class="ic">${c.icon}</span><span class="tx">${c.text}</span>${c.cat ? '<span class="chev">›</span>' : ''}</div>`).join('')}</section>` : '';
-    const insightsCard = insights.length ? `<section class="card"><div class="sec-head"><h2>Budget Orion a détecté</h2></div>
-      ${insights.map(c => `<div class="an-ins ${c.dir}"><span class="ic">${c.icon}</span><span class="tx">${c.text}</span></div>`).join('')}</section>` : '';
-
-    // Projection fin d'année (année en cours) + fiabilité
-    let projCard = '';
-    if ((anPeriod === 'year' || anPeriod === 'all' || anPeriod === '12m')) {
-      const yr = anYear || year;
-      if ((anYear || year) === year) {
-        if (E.avail.length >= 3) {
-          const elapsed = E.avail.filter(x => x.key.slice(0, 4) == year).length || E.avail.length;
-          const cumThisYear = analysisEngine('year').saved;
-          const rem = Math.max(0, 12 - month - 1);
-          const proj = cumThisYear + E.averages.saved * rem;
-          const goal = 8000;
-          projCard = `<section class="card an-proj"><div class="sec-head"><h2>Projection fin d'année</h2></div>
-            <div class="an-sub">À ce rythme, tu terminerais ${year} avec environ</div>
-            <b class="big">${eur(proj)}</b> <span class="an-sub">conservés</span>
-            <div class="track"><span style="width:${Math.min(100, Math.round(proj / goal * 100))}%"></span></div>
-            <div class="an-sub">Objectif indicatif ${eur(goal)} · ${Math.min(100, Math.round(proj / goal * 100))}% — estimation, pas une certitude.</div></section>`;
-        } else {
-          projCard = `<section class="card an-proj"><div class="sec-head"><h2>Projection fin d'année</h2></div><div class="warn">Historique encore insuffisant pour une projection fiable (au moins 3 mois de données requis).</div></section>`;
+    // ---------- Constructeurs SVG (style prototype) ----------
+    const C_POS = '#285e49', C_NEG = '#b65c69', PIE = ['#285e49', '#70b99c', '#d9aa58', '#8b82bf', '#b8cec2'];
+    // Icônes vectorielles + couleur par catégorie (pastille), fidèles au prototype
+    const AN_ICON = {
+      logement: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+      alimentation: '<circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/><path d="M3 4h2l2.3 11.2a1 1 0 0 0 1 .8h8.4a1 1 0 0 0 1-.8L21 8H6"/>',
+      credits: '<path d="M4 10h16M4 10 12 4l8 6M6 10v7M10 10v7M14 10v7M18 10v7M4 19h16"/>',
+      transport: '<path d="M5 15v-3l2-5h10l2 5v3M5 15h14M5 15v2M19 15v2"/><circle cx="8" cy="15.5" r="1.3"/><circle cx="16" cy="15.5" r="1.3"/>',
+      transports: '<path d="M5 15v-3l2-5h10l2 5v3M5 15h14M5 15v2M19 15v2"/><circle cx="8" cy="15.5" r="1.3"/><circle cx="16" cy="15.5" r="1.3"/>',
+      sante: '<path d="M12 5v14M5 12h14"/>',
+      loisirs: '<circle cx="12" cy="12" r="7"/><path d="M12 8v4l2.5 2"/>',
+      abonnements: '<rect x="4" y="6" width="16" height="11" rx="2"/><path d="M9 20h6"/>',
+      assurances: '<path d="M12 4 5 7v5c0 4 3 6.5 7 8 4-1.5 7-4 7-8V7z"/>',
+      enfants: '<circle cx="12" cy="8" r="2.5"/><path d="M8 20c0-3 1.8-5 4-5s4 2 4 5"/>',
+      autres: '<circle cx="8" cy="8" r="1.4"/><circle cx="16" cy="8" r="1.4"/><circle cx="8" cy="16" r="1.4"/><circle cx="16" cy="16" r="1.4"/>'
+    };
+    const AN_CAT_COLOR = { logement: '#285e49', alimentation: '#56B895', credits: '#D9AA58', transport: '#8B82BF', transports: '#8B82BF', sante: '#C65369', loisirs: '#2F9E8F', abonnements: '#6E8BB0', assurances: '#5E9E7E', enfants: '#C98A3A', autres: '#8AA89B' };
+    // Icônes vectorielles des 3 modes (ligne cumulée · histogramme · circulaire)
+    const AN_MODE_ICON = [
+      '<polyline points="3 15 8 10 12 12 20 4"/><circle cx="3" cy="15" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="20" cy="4" r="1.1" fill="currentColor" stroke="none"/>',
+      '<rect x="3.5" y="12" width="3.4" height="8" rx="1"/><rect x="10.3" y="7" width="3.4" height="13" rx="1"/><rect x="17.1" y="10" width="3.4" height="10" rx="1"/>',
+      '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M12 3v9h9"/>'
+    ];
+    const anCatRow = (c, val, idx, isOther) => {
+      const col = isOther ? '#8AA89B' : (AN_CAT_COLOR[c] || PIE[idx % 5]);
+      const ic = isOther ? AN_ICON.autres : (AN_ICON[c] || AN_ICON.autres);
+      const q = Math.round(val / catTot * 100);
+      return `<div class="an2-catrow"><span class="an2-pastille" style="color:${col}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ic}</svg></span>
+        <div class="an2-catmid"><b>${esc(isOther ? 'Autres' : (CATS[c] || c))}</b><div class="an2-bar"><i style="width:${Math.max(3, q)}%;background:${col}"></i></div></div>
+        <div class="an2-catright"><div class="an2-catval">${eu(val)}<span class="an2-chev">›</span></div><small>${q} %</small></div></div>`;
+    };
+    function scale(values, top, bottom){
+      const lo=Math.min(0,...values),hi=Math.max(0,...values);
+      return v=>hi===lo?(top+bottom)/2:bottom-(v-lo)/(hi-lo)*(bottom-top);
+    }
+    function barsSvg(a, w, h, fixed, observed){
+      const y=scale(a.filter((_,i)=>observed[i]),3,h-3),zero=y(0),slot=w/Math.max(1,a.length);
+      return a.map((v,i)=>{
+        const x=i*slot+slot*.18,width=slot*.64;
+        if(!observed[i])return '';
+        if(v===0)return `<circle cx="${x+width/2}" cy="${zero}" r="1.7" fill="${fixed || C_POS}"/>`;
+        return `<rect x="${x}" y="${Math.min(zero,y(v))}" width="${width}" height="${Math.abs(y(v)-zero)}" rx="1.3" fill="${fixed || (v<0?C_NEG:C_POS)}"/>`;
+      }).join('');
+    }
+    const knownValues=metricArr.filter((_,i)=>hS[i]);
+    const mean=knownValues.length?sum(knownValues)/knownValues.length:null;
+    const changeTxt=compareOn&&common.some(Boolean)?
+      `${eu(sum(metricArr.filter((_,i)=>common[i])) - sum(pMetric.filter((_,i)=>common[i])))} par rapport à ${pYr} · ${common.filter(Boolean).length} mois comparables`:
+      anCompare?'Aucun mois comparable renseigné':'';
+    function evoChart() {
+      const W=360,H=164,left=22,right=352,top=9,bottom=134;
+      const slot=(right-left)/labs.length, x=i=>left+(i+.5)*slot;
+      const cumul=(values,known)=>{let acc=0;return values.map((v,i)=>known[i]?(acc+=v):null);};
+      const a=anMode===0?cumul(metricArr,hS):metricArr.map((v,i)=>hS[i]?v:null);
+      const b=anMode===0?cumul(pMetric,pHas):pMetric.map((v,i)=>pHas[i]?v:null);
+      const y=scale(a.filter(x=>x!==null).concat(compareOn ? b.filter(x=>x!==null) : []),top,bottom);
+      const z=y(0);
+      let svg='';
+      const bar=(v,x0,width,year)=>{
+        if(v===null)return '';
+        const color=year?'#a7b9ae':(v<0?C_NEG:C_POS);
+        if(v===0)return `<circle cx="${x0+width/2}" cy="${z}" r="2" fill="${color}"/>`;
+        return `<rect x="${x0}" y="${Math.min(z,y(v))}" width="${width}" height="${Math.abs(y(v)-z)}" rx="1.5" fill="${color}" data-an2-bar="${v<0?'negative':'positive'}" data-an2-series="${year?'prior':'current'}"/>`;
+      };
+      if(anMode===1){
+        const width=slot*(compareOn?.27:.60);
+        svg=a.map((v,i)=>bar(v,x(i)-width-(compareOn?0:-width/2),width,false)+(compareOn?bar(b[i],x(i)+1,width,true):'')).join('');
+        if(mean!==null)svg+=`<path d="M${left} ${y(mean)}H${right}" stroke="#b99655" stroke-dasharray="3 4"/>`;
+      }else if(anMode===0){
+        function strokes(values, color, prior){
+          let shape='',linked=false;
+          for(const [i,v] of values.entries()){
+            if(v===null){linked=false;continue;}
+            shape+=(linked?'L':'M')+x(i)+','+y(v)+' ';linked=true;
+          }
+          return `<path d="${shape}" fill="none" stroke="${color}" stroke-width="2.4" ${prior?'stroke-dasharray="4 4"':''}/>`+
+            values.map((v,i)=>v!==null?`<circle cx="${x(i)}" cy="${y(v)}" r="2.15" fill="${color}"/>`:'').join('');
         }
+        svg=strokes(a,C_POS,false)+(compareOn?strokes(b,'#9aa8a0',true):'');
+      }else if(anMetric==='Différence'){
+        return '<p class="an2-empty">La différence peut être négative. Choisis les barres ou la courbe pour la voir.</p>';
+      }else{
+        if(knownValues.some(v=>v<0))return '<p class="an2-empty">Cette période contient des corrections négatives. Choisis les barres ou la courbe.</p>';
+        const vals=(anMetric==='Dépenses'&&catTop.length?catTop.map(c=>catsAgg[c]).concat(catOther>0?[catOther]:[]):knownValues).filter(v=>v>0);
+        const total=sum(vals);
+        if(!total)return '<p class="an2-empty">Aucune répartition à afficher.</p>';
+        let off=0;
+        svg=vals.map((v,i)=>{const len=v/total*314;const s=`<circle cx="180" cy="72" r="50" fill="none" stroke="${PIE[i%5]}" stroke-width="22" stroke-dasharray="${len} ${314-len}" stroke-dashoffset="${-off}" transform="rotate(-90 180 72)"/>`;off+=len;return s;}).join('')+
+          `<text x="180" y="77" text-anchor="middle" font-size="13" fill="#143B2E">${eu(total)}</text>`;
       }
+      if(anMode!==2){
+        svg+=`<path data-an2-zero d="M${left} ${z}H${right}" stroke="#62776c" stroke-dasharray="3 3"/><text x="1" y="${z+3}" font-size="9" fill="#52685e">0 €</text>`;
+        svg+=labs.map((m,i)=>`<text x="${x(i)}" y="154" text-anchor="middle" font-size="9" fill="#52685e">${esc(m)}</text>`).join('');
+      }
+      return `<svg viewBox="0 0 ${W} ${H}" class="an2-chart" role="img" aria-label="Graphique financier ; valeurs à retrouver dans le résultat par mois">${svg}</svg>`;
     }
 
-    // Charges fixes + abonnements + non mensuelles
-    const extraCards = `<div class="metric-grid">
-      <div class="metric"><small>Charges fixes / revenus</small><b>${Math.round(E.fixedRate)}%</b></div>
-      <div class="metric"><small>Charges fixes / mois</small><b>${eur(E.fixedAvg)}</b></div>
-      <div class="metric clickable" data-an-cat="abonnements"><small>Abonnements / mois</small><b class="blue">${eur(E.subsMonthly)}</b></div>
-      <div class="metric annual-box"><small>Non mensuelles / an</small><b class="blue">${eur(E.nonMonthlyYear)}</b></div>
-    </div>`;
+    const yearsWithData = [...new Set([...Object.keys(budget.monthlyData).map(k => +k.slice(0, 4)),selY])].sort();
+    const chartLabel = anMetric === 'Différence' ? 'Revenus moins dépenses' : anMetric === 'Dépenses' ? 'Total des dépenses réglées' : 'Revenus reçus';
+    const noteTxt = anMode === 0 ? 'Cumul des mois renseignés ; la courbe s’interrompt si des données manquent.' : anMode === 1 ? (mean===null?'Moyenne indisponible':'Moyenne des '+knownValues.length+' mois renseignés : '+eu(mean)+'/mois') : 'Répartition des montants renseignés.';
 
-    // Moyennes + année jusqu'ici
-    const avgs = `<section class="card"><div class="sec-head"><h2>Moyennes sur la période</h2></div>
-      <div class="an-avgs">
-        <div class="an-avg rev"><small>Revenus moyens</small><b>${eur(E.averages.income)}</b><small>/ mois</small></div>
-        <div class="an-avg dep"><small>Dépenses moyennes</small><b>${eur(E.averages.expense)}</b><small>/ mois</small></div>
-        <div class="an-avg cons"><small>Conservé moyen</small><b>${eur(E.averages.saved)}</b><small>/ mois</small></div>
-      </div></section>`;
+    const seg = (id, items, activeIdx) => `<div class="an2-seg">${items.map((v, i) => `<button class="${i === activeIdx ? 'active' : ''}" data-an2-${id}="${i}">${v}</button>`).join('')}</div>`;
 
-    $('#view').innerHTML = `<div class="stack an-page">
-      <p class="an-sub">Comprendre pour mieux décider.</p>
-      ${periods}${yNav}${situ}${chart}${where}${cmp}${marks}${changedCard}${insightsCard}${projCard}${extraCards}${avgs}
-    </div>`;
+    // Mon évolution annuelle (année courante vs précédente, période équivalente)
+    const eqIdx = sY.keys.map(k => +k.slice(5, 7)-1).filter(mi=>sY.has[mi]&&pY.has[mi]);
+    const aCurInc=sum(eqIdx.map(mi=>sY.inc[mi])),aCurExp=sum(eqIdx.map(mi=>sY.exp[mi])),aCurNet=aCurInc-aCurExp;
+    const aPrevInc=sum(eqIdx.map(mi=>pY.inc[mi])),aPrevExp=sum(eqIdx.map(mi=>pY.exp[mi])),aPrevNet=aPrevInc-aPrevExp;
+    const annualAvail=eqIdx.length>0;
+    const annRow=(lbl,x,y,lowerBetter)=>{
+      const delta=y-x,fav=lowerBetter?delta<=0:delta>=0;
+      const norm=Math.max(1,Math.abs(x),Math.abs(y));
+      const progress=(v,old)=>`<div class="an2-bar"><i style="width:${Math.abs(v)/norm*100}%;background:${v<0?C_NEG:old?'#bdcbc3':C_POS}"></i></div>`;
+      return `<div class="an2-annrow"><b>${lbl}</b>
+      <div class="an2-annline"><small>${pYr}</small><span>${eu(x)}</span></div>${progress(x,true)}
+      <div class="an2-annline"><small>${selY}</small><span>${eu(y)}</span></div>${progress(y,false)}
+      <small class="an2-anndelta ${fav?'pos':'neg'}">${delta>=0?'+':''}${eu(delta)}${x>0&&y>=0?' · '+ Math.abs(delta/x*100).toFixed(1)+' % '+(delta>=0?'de hausse':'de baisse'):''}</small></div>`;
+    };
+
+    const keep = sum(net); const keepPct = sum(iS) > 0 ? Math.round(keep / sum(iS) * 100) : null;
+
+    $('#view').innerHTML = `<main class="an2-premium">
+      ${yearSelector(yearsWithData, selY)}
+
+      <section class="an2-hero">
+        <p class="an2-hero-lbl">Mes finances · Année ${selY < year ? 'entière' : 'en cours'} ${selY}</p>
+        <div class="an2-hero-net">${eu(netTot)}</div>
+        <p class="an2-hero-sub">Revenus moins dépenses sur la période</p>
+        <div class="an2-hero-grid"><div><small>Revenus reçus</small><h2>${eu(incTot)}</h2></div><div><small>Dépenses réglées</small><h2>${eu(expTot)}</h2></div></div>
+      </section>
+
+      <div class="an2-grid2">
+        <section class="an2-card"><small>↗ Dépenses</small><h2>${eu(expTot)}</h2><svg viewBox="0 0 160 36" class="an2-spark">${barsSvg(sY.exp, 160, 36, '#70b99c', sY.has)}</svg><button class="an2-ghost" data-an2-metric-go="Dépenses">Voir les détails</button></section>
+        <section class="an2-card"><small>↙ Revenus</small><h2>${eu(incTot)}</h2><svg viewBox="0 0 160 36" class="an2-spark">${barsSvg(sY.inc, 160, 36, '#285e49', sY.has)}</svg><button class="an2-ghost" data-an2-metric-go="Revenus">Voir les détails</button></section>
+      </div>
+
+      <section class="an2-card" id="an2-evolution">
+        <div class="an2-row"><h2>Évolution financière</h2><div class="an2-modes">${AN_MODE_ICON.map((ic, i) => `<button class="${i === anMode ? 'active' : ''}" data-an2-mode="${i}" aria-label="${['Courbe cumulée', 'Histogramme', 'Diagramme circulaire'][i]}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ic}</svg></button>`).join('')}</div></div>
+        ${seg('metric', ['Dépenses', 'Revenus', 'Différence'], ['Dépenses', 'Revenus', 'Différence'].indexOf(anMetric))}
+        <small class="an2-muted">${chartLabel} · ${selY}</small>
+        <div class="an2-big">${eu(sum(metricArr))}</div>
+        ${changeTxt ? `<small class="an2-change">${changeTxt}</small>` : ''}
+        ${evoChart()}
+        <small class="an2-muted">${noteTxt}</small>
+        ${seg('range', ['1 mois', '6 mois', '1 an'], [1, 6, 12].indexOf(anRange))}
+        <label class="an2-check"><input type="checkbox" data-an2-compare ${anCompare ? 'checked' : ''}> Comparer à ${pYr}</label>
+        <small class="an2-legend">● Année sélectionnée　<span style="color:#9aa8a0">● Année précédente</span>　<span style="color:#b99655">● Moyenne</span></small>
+      </section>
+
+      <section class="an2-card"><h2>Mon résultat par mois</h2><div class="an2-results">${labs.map((m, i) => `<div class="an2-line"><b>${esc(m)}</b>${hS[i] ? `<b class="${net[i] >= 0 ? 'pos' : 'neg'}">${eu(net[i])}</b>` : `<b class="an2-nodata">—</b>`}</div>`).join('')}</div>${hS.some(h => !h) ? `<small class="an2-muted">« — » : aucune donnée enregistrée sur ce mois (distinct d'un montant nul).</small>` : ''}</section>
+
+      <section class="an2-card" id="an2-categories"><h2>Où va mon argent ?</h2>
+        ${seg('cat', ['Catégories', 'Détail'], anDetailCats ? 1 : 0)}
+        <div class="an2-cats">${anDetailCats ? settledDetails() : catTop.length ? catTop.map((c, i) => anCatRow(c, catsAgg[c], i, false)).join('') + (catOther > 0 ? anCatRow('autres', catOther, 5, true) : '') : '<div class="an2-empty">Aucune dépense sur la période.</div>'}</div>
+        ${anDetailCats ? `<small class="an2-muted">Détail par transaction selon les données disponibles sur la période.</small>` : ''}
+      </section>
+
+      <section class="an2-card"><h2>Ce que je conserve</h2>
+        <div class="an2-big">${keepPct===null?'Non calculé':keepPct+' %'}</div>
+        <div class="an2-bar"><i style="width:${Math.max(0, Math.min(100, keepPct))}%"></i></div>
+        <small class="an2-muted">Dépensé : ${eu(sum(eS))} · Non dépensé : ${eu(keep)}</small>
+        <small class="an2-muted">Ce montant ne représente pas nécessairement ton épargne réelle.</small>
+      </section>
+
+      <section class="an2-card an2-advice"><h2>✧ Conseil ORION</h2>
+        <p>${!knownValues.length ? 'Aucun encaissement ou règlement renseigné pour les mois affichés.' : keep < 0 ? 'Dans les mois affichés, les dépenses réglées dépassent les revenus reçus de '+eu(-keep)+'. Ce résultat ne représente pas ton solde bancaire.' : 'Dans les mois affichés, la différence entre revenus reçus et dépenses réglées est de '+eu(keep)+'. Elle ne représente pas ton solde bancaire.'}</p>
+        <button class="an2-link" data-open-bilan-advice>À retrouver dans le Bilan intelligent ›</button>
+      </section>
+
+      <section class="an2-card"><h2>Mon évolution annuelle</h2>
+        <small class="an2-muted">${demoMode ? 'Comparaison fictive · ' : 'Comparaison · '}${pYr} / ${selY}${annualAvail?' · '+eqIdx.length+' mois comparables':''}</small>
+        ${annualAvail ? `<div class="an2-annual">${annRow('Revenus reçus', aPrevInc, aCurInc, false)}${annRow('Dépenses réglées', aPrevExp, aCurExp, true)}${annRow('Revenus non dépensés', aPrevNet, aCurNet, false)}</div>
+        <div class="an2-tile">↗ ${eu(aCurNet - aPrevNet)} ${aCurNet - aPrevNet >= 0 ? 'de plus conservés' : 'conservés en moins'}<br><small>Tes revenus ont ${aCurInc - aPrevInc >= 0 ? 'augmenté' : 'diminué'} de ${eu(Math.abs(aCurInc - aPrevInc))} et tes dépenses ont ${aCurExp - aPrevExp >= 0 ? 'augmenté' : 'diminué'} de ${eu(Math.abs(aCurExp - aPrevExp))}.</small></div>` : `<div class="an2-empty">Comparaison avec ${pYr} indisponible (pas de données sur cette année).</div>`}
+      </section>
+    </main>`;
+  }
+
+  function yearSelector(yearsWithData, selY) {
+    const opts = (yearsWithData.length ? yearsWithData : [selY]).slice().reverse().map(y => `<option value="${y}" ${y === selY ? 'selected' : ''}>Année ${y}</option>`).join('');
+    return `<select class="an2-year" data-an2-year>${opts}</select>`;
   }
 
   /* Insights fiables (seuils) — "Ce qui a changé" */
@@ -2048,7 +2412,14 @@
      MOTEUR D'ÉPARGNE CENTRALISÉ — prévu ≠ réalisé. Source unique : m.savings.
      planned = snapshot d'engagement (additif) sinon engagement live.
      ===================================================================== */
-  function svBaseEngagement() { return (extra.pockets || []).reduce((s, p) => s + num(p.monthlyTarget), 0); }
+  function rcPocketRate(p,m=monthKeyAdd(svRealKey(),1)){
+    const base=hybridProjection&&(extra.rcGoalPlans||[]).some(plan=>m>=plan.start&&m<=plan.end&&(plan.from===p.id||plan.to===p.id)) ? RcGoals.effective({extra},p.id,m)/100 : num(p.monthlyTarget);
+    return base+rc4Applied(m).filter(x=>x.pocketId===p.id).reduce((sum,x)=>sum+x.amountCents,0)/100;
+  }
+  function svBaseEngagement(m=svRealKey()) {
+    const base=(extra.pockets || []).reduce((s,p)=>s+num(p.monthlyTarget),0);
+    return base+rc4Applied(m).filter(x=>x.kind!=='living').reduce((sum,x)=>sum+x.amountCents,0)/100;
+  }
   function svCatchupPerMonth(k) {
     const c = extra.savingsCatchup; if (!c || !c.months) return 0;
     // fenêtre [startKey , startKey+months-1]
@@ -2056,7 +2427,7 @@
     for (let i = 0; i < c.months; i++) { if (cur === k) { inWindow = true; break; } cur = monthKeyAdd(cur, 1); }
     return inWindow ? num(c.perMonth) : 0;
   }
-  function svPlanned(k) { const sv = budget.monthlyData[k] && budget.monthlyData[k].savings; return (sv && sv.planned != null) ? num(sv.planned) : svBaseEngagement(); }
+  function svPlanned(k) { const sv = budget.monthlyData[k] && budget.monthlyData[k].savings; return (sv && sv.planned != null) ? num(sv.planned)+rc4Applied(k).filter(x=>x.kind!=='living').reduce((sum,x)=>sum+x.amountCents,0)/100 : svBaseEngagement(k); }
   function svRealKey() { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}`; }
   function svStatusRaw(k) {
     const sv = budget.monthlyData[k] && budget.monthlyData[k].savings;
@@ -2115,104 +2486,160 @@
     // Saved with the monthly validation in the same recoverable commit.
   }
 
+  // Projection d’affichage : un mois sans donnée d’épargne ne compte ni comme zéro validé, ni comme échec.
+  function savingsPresentation(y) {
+    const base = savingsEngine(y);
+    const rows = base.rows.map(r => {
+      const sv = budget.monthlyData[r.key]?.savings;
+      const observed = r.validated && r.key <= svRealKey();
+      const documented = sv != null && sv.planned != null;
+      const planned = documented ? r.planned : null;
+      return {...r, observed, planned, ...(r.key < svRealKey() && !documented ? {
+        status:'unknown', meta:{cls:'none',sym:'–',label:'Non renseigné'}
+      } : {})};
+    });
+    const evaluated = rows.filter(r => r.planned > 0 && (r.key < svRealKey() || r.observed));
+    const plannedTotal = rows.filter(r => r.key <= svRealKey()).reduce((a,r) => a+Core.cents(r.planned),0)/100;
+    const realizedTotal = rows.filter(r => r.observed).reduce((a,r) => a+Core.cents(r.realized),0)/100;
+    const respected = evaluated.filter(r=>r.status==='respected'||r.status==='exceeded').length;
+    const partial = evaluated.filter(r=>r.status==='partial').length;
+    const missed = evaluated.filter(r=>r.status==='missed').length;
+    const retardNet = Math.max(0, evaluated.reduce((a,r)=>a+Core.cents(r.planned)-Core.cents(r.realized),0)/100);
+    let streak=0, record=0;
+    for(const r of rows.filter(r=>r.key<svRealKey() || r.observed)){
+      streak=r.status==='respected'||r.status==='exceeded'?streak+1:0;
+      record=Math.max(record,streak);
+    }
+    return {...base, rows, evaluable:evaluated, respected, partial, missed, plannedTotal, realizedTotal,
+      ecart:realizedTotal-plannedTotal, retardNet, avance:Math.max(0,realizedTotal-plannedTotal),
+      streak, record, regularity:evaluated.length?Math.round(respected/evaluated.length*100):0};
+  }
+
+  let svPremiumView = 'mensuel';
+  let svFlowMode = 'all';
+  const svPremiumViews = [['mensuel','Mensuel','calendar'],['capital','Mon capital','wallet'],['annuel','Annuel','chart'],['historique','Historique','history']];
+  const svGlyphs = {
+    calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-14 4h3m4 0h3"/>',
+    wallet:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-5a2 2 0 0 0 0 4h5"/>',
+    chart:'<path d="M3 4v16h18M7 16l5-5 3 3 5-6"/>',
+    history:'<path d="M3 12a9 9 0 1 1 3 7m-3-7V6m0 6h6m3-5v5l3 2"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    withdraw:'<path d="M7 17 17 7M7 7h10v10"/>',
+    transfer:'<path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>',
+    shield:'<path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/>',
+    target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'
+  };
+  function svIcon(name){return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+svGlyphs[name]+'</svg>';}
+  function svJournalFlow(entries, prefix){
+    // Read-only aggregate of validated journal entries. Historical allocations,
+    // opening capital and budget plans are NOT imported into this subtotal.
+    if(!Array.isArray(entries))return null;
+    const result={deposit:0,withdraw:0,correction:0,net:0,count:0,rows:Array.from({length:12},()=>({deposit:0,withdraw:0,correction:0,net:0,count:0}))};
+    const cut=today();
+    for(const e of entries) {
+      if(!e.date.startsWith(prefix)||e.date>cut)continue;
+      const row=result.rows[Number(e.date.slice(5,7))-1];
+      const net=e.cents*(Number(e.to!==null)-Number(e.from!==null));
+      for(const x of [result,row]){
+        x.count++;
+        x.net+=net;
+        if(e.kind==='deposit')x.deposit+=e.cents;
+        else if(e.kind==='withdraw')x.withdraw+=e.cents;
+        else if(e.kind==='correction')x.correction+=net;
+        if(!['deposit','withdraw','correction','net'].every(k=>Number.isSafeInteger(x[k])))return null;
+      }
+    }
+    return result;
+  }
+  function svFlowGraph(flow){
+    if(!flow?.count)return '<p class="sv-note">Aucun mouvement enregistré pour cette année dans le journal.</p>';
+    const w=320,h=128,g=30,zero=101, cols=12, dx=23, step=22;
+    const keys=svFlowMode==='deposit'?['deposit']:svFlowMode==='withdraw'?['withdraw']:['deposit','withdraw'];
+    const max=Math.max(1,...flow.rows.flatMap(r=>keys.map(k=>r[k])));
+    return `<svg class="sv-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Montants mensuels des versements et retraits enregistrés">
+      <line class="sv-grid" x1="${g}" y1="${zero}" x2="309" y2="${zero}"/>
+      ${flow.rows.map((r,i)=>keys.map((k,j)=>{const v=r[k],px=v/max*86;return v?`<rect class="sv-flow-${k}" x="${g+i*dx+(keys.length===1?5:2+j*9)}" y="${zero-px}" width="${keys.length===1?11:8}" height="${px}" rx="2"/>`:'';}).join('')+`<text class="sv-axis" x="${g+i*step+i+10}" y="${h-7}" text-anchor="middle">${ML[i].slice(0,3)}</text>`).join('')}
+    </svg>`;
+  }
   function renderSavings() {
     setTitle('Épargne');
     if (svYear == null) svYear = year;
-    const E = savingsEngine(svYear);
+    const E = savingsPresentation(svYear);
     const pTotal = pocketsTotal();
-    const cov = coverageMonths();
-    const covPct = Math.min(100, (cov / Math.max(1, extra.coverageTargetMonths)) * 100);
-    const curKey = key();
-    const curSt = svStatus(curKey);
-    const engagementLive = svBaseEngagement();
-    const catchup = svCatchupPerMonth(curKey);
-    const target = engagementLive + catchup;
-    // Δ épargne totale ce mois (réalisé validé du mois courant)
-    const monthRealized = curSt.validated ? curSt.realized : 0;
-
-    // Poches
-    const pocketsHtml = (extra.pockets || []).map(p => {
-      const goal = num(p.goal) || 0; const pct = goal ? Math.min(100, Math.round((num(p.balance) / goal) * 100)) : (pTotal ? Math.round((num(p.balance) / pTotal) * 100) : 0);
-      const linkedGoal = goals.find(g => g.linkedPocketId === p.id && !g.archived);
-      return `<div class="sv-pocket clickable" data-edit-pocket="${p.id}">
-        <div class="pemo">${esc(p.emoji || '💶')}</div>
-        <div class="pmain"><b>${esc(p.name)}${p.security ? ' 🛡️' : ''}</b><span class="amt">${eur(p.balance)}${goal ? ' / ' + eur(goal) : ''}${p.monthlyTarget ? ' · ' + eur(p.monthlyTarget) + '/mois' : ''}</span>${linkedGoal ? `<button class="sv-goal-link" data-gl-detail="${linkedGoal.id}">🎯 Objectif ${esc(linkedGoal.n)} · ${Math.round(glProgress(linkedGoal))}% ›</button>` : '<span class="sv-goal-none">Aucun objectif lié</span>'}<div class="track"><span style="width:${pct}%"></span></div></div>
-        <span class="pct">${pct}%</span></div>`;
+    const securityTotal = (extra.pockets||[]).filter(p=>p.security===true).reduce((sum,p)=>sum+num(p.balance),0);
+    const otherPockets = pTotal-securityTotal;
+    const curKey=key(), monthRow=savingsPresentation(year).rows[month];
+    let ledger=null;
+    try{ledger=Hybrid?.read()?.entries??null;}catch{}
+    const annualFlow=svJournalFlow(ledger,String(svYear)), monthFlow=svJournalFlow(ledger,curKey);
+    const securityPct=pTotal>0?Math.max(0,Math.min(100,100*securityTotal/pTotal)):0;
+    const movementReady=!!hybridProjection&&Hybrid?.active()===true&&!Hybrid.status?.().diverged;
+    const withdrawalReady=movementReady&&Hybrid.role==='candidat';
+    const journalAttr=(k='')=>`data-hybrid-journal="${k}"`;
+    const metric=(label,value,kind='')=>`<div class="sv-metric ${kind}"><small>${label}</small><b>${value}</b></div>`;
+    const annualValue=(k)=>annualFlow?.count?eur(annualFlow[k]/100):'—';
+    const monthValue=(k)=>monthFlow?.count?eur(monthFlow[k]/100):'—';
+    const note=(text)=>`<p class="sv-note">${text}</p>`;
+    const movements=[['deposit','Ajouter','plus',movementReady],['withdraw','Retirer','withdraw',withdrawalReady],['transfer','Transférer','transfer',movementReady]]
+      .map(([kind,label,icon,ready])=>`<button class="ghost" type="button" data-sv-master-action="${kind}"${ready?'':' disabled'}>${svIcon(icon)}<span>${label}</span></button>`).join('');
+    const modes=svPremiumViews.map(([id,label,icon])=>`<button type="button" data-sv-master-view="${id}" aria-pressed="${id===svPremiumView}">${svIcon(icon)}<span>${label}</span></button>`).join('');
+    const pockets=(extra.pockets||[]).map(p=>{
+      const goal=num(p.goal), progress=goal>0?Math.min(100,Math.max(0, Math.round(num(p.balance)/goal*100))):null;
+      const linked=goals.filter(g=>g.linkedPocketId===p.id&&!g.archived);
+      return `<article class="card sv-pocket-card">
+        <button class="sv-pocket-btn" type="button" data-edit-pocket="${esc(p.id)}"><span class="sv-pocket-icon">${svIcon(p.security?'shield':'target')}</span><span><b>${esc(p.name||'Poche')}</b><small>${p.security?'Réserve de sécurité':linked.length>1?'Poche commune':'Poche d’épargne'}</small></span><strong>${eur(p.balance)}</strong></button>
+        ${progress===null?note('Aucun objectif chiffré'):`<progress value="${progress}" max="100" aria-label="Progression de la poche"></progress>${note(eur(p.balance)+' sur '+eur(goal)+' · '+progress+' %')}`}
+        ${linked.length===1?`<button class="link sv-pocket-goal" data-gl-detail="${esc(linked[0].id)}">${esc(linked[0].n)} ›</button>`:linked.length>1?`<button class="link sv-pocket-goal" data-go="goals">${linked.length} objectifs liés ›</button>`:''}
+      </article>`;
     }).join('');
-
-    // Validation du mois
-    const cm = curSt.meta;
-    const validCard = `<section class="card sv-valid">
-      <div class="sv-valid-head"><h2>Épargne du mois de ${ML[month].toLowerCase()}</h2><span class="sv-status sv-st-${cm.cls}">${cm.sym} ${cm.label}</span></div>
-      <div class="sv-valid-grid">
-        <div class="sv-vk plan"><small>Engagement${catchup ? ' (+ rattrapage)' : ''}</small><b>${eur(target)}</b></div>
-        <div class="sv-vk real"><small>Réalisé</small><b>${curSt.validated ? eur(curSt.realized) : '—'}</b></div>
-      </div>
-      <button class="action" data-validate-saving="${curKey}">${curSt.validated ? 'Modifier ma validation' : 'Valider mon épargne'}</button>
-    </section>`;
-
-    // Respect des engagements (timeline)
-    const yearsWithData = [...new Set(Object.keys(budget.monthlyData).map(k => +k.slice(0, 4)))].sort();
-    const minY = yearsWithData[0] || year;
-    const timeline = `<section class="card">
-      <div class="sv-reg-head"><h2 style="font-size:15px;margin:0;font-weight:850">Respect de mes engagements</h2>
-        <div class="sv-reg-year"><button data-sv-year="-1" ${svYear <= minY ? 'disabled style=opacity:.3' : ''}>‹</button><b>${svYear}</b><button data-sv-year="1" ${svYear >= year ? 'disabled style=opacity:.3' : ''}>›</button></div></div>
-      <div class="sv-months">${E.rows.map(r => `<button class="sv-mo ${r.key === curKey ? 'sel' : ''}" data-validate-saving="${r.key}"><span class="l">${['J','F','M','A','M','J','J','A','S','O','N','D'][r.month]}</span><span class="s s-${r.meta.cls}">${r.meta.sym}</span></button>`).join('')}</div>
-      <div class="sv-reg-counts">
-        <div class="sv-rc g"><small>Respectés</small><b>${E.respected}${E.evaluable.length ? ' / ' + E.evaluable.length : ''}</b></div>
-        <div class="sv-rc o"><small>Partiels</small><b>${E.partial}</b></div>
-        <div class="sv-rc r"><small>Manqués</small><b>${E.missed}</b></div>
-      </div>
-      <div class="sv-legend"><span><i class="s-respected"></i>Respecté</span><span><i class="s-partial"></i>Partiel</span><span><i class="s-missed"></i>Manqué</span><span><i class="s-topay" style="background:#fff;border:1.5px solid var(--sv-orange)"></i>À valider</span></div>
-      ${E.evaluable.length ? `<button class="link" data-sv-regularity style="display:block;text-align:center;width:100%;margin-top:10px">Voir le tableau détaillé ›</button>` : ''}
-      ${E.streak >= 2 ? `<div class="insight" style="margin-top:8px">🔥 Série en cours : <b>${E.streak} mois</b> consécutifs respectés${E.record > E.streak ? ` · record ${E.record}` : ''}.</div>` : ''}
-    </section>`;
-
-    // Retard / Avance
-    let delayCard = '';
-    if (E.retardNet > 0) {
-      delayCard = `<section class="card"><div class="sv-delay late clickable" data-sv-catchup>
-        <div class="ic">⚠️</div><div class="dm"><small>Retard d'épargne cumulé</small><b>${eur(E.retardNet)}</b><small>${E.missed} mois manqué${E.missed > 1 ? 's' : ''} · touche pour rattraper</small></div><span class="go link">Rattraper ›</span></div></section>`;
-    } else if (E.avance > 0) {
-      const moisEng = engagementLive > 0 ? (E.avance / engagementLive) : 0;
-      delayCard = `<section class="card"><div class="sv-delay ahead">
-        <div class="ic">🎉</div><div class="dm"><small>Avance d'épargne</small><b>+${eur(E.avance)}</b><small>${moisEng >= 0.5 ? '≈ ' + moisEng.toFixed(1).replace('.', ',') + ' mois d\'engagement' : 'au-dessus de ton engagement'}</small></div></div></section>`;
-    }
-
-    // Cumul annuel
-    const cumulCard = `<section class="card"><div class="sec-head"><h2>Cette année ${svYear}</h2></div>
-      <div class="metric-grid">
-        <div class="metric"><small>Prévu cumulé</small><b>${eur(E.plannedTotal)}</b></div>
-        <div class="metric"><small>Réalisé cumulé</small><b class="pos">${eur(E.realizedTotal)}</b></div>
-        <div class="metric"><small>Écart</small><b class="${E.ecart >= 0 ? 'pos' : 'neg'}">${E.ecart >= 0 ? '+' : ''}${eur(E.ecart)}</b></div>
-        <div class="metric"><small>Régularité</small><b>${E.regularity}%</b></div>
-      </div></section>`;
-
-    // Graphique prévu vs réalisé
-    const chartCard = `<section class="card">
-      <div class="sv-chart-head"><h2>Prévu vs réalisé</h2><div class="sv-modes"><button class="${svChartMode === 'month' ? 'active' : ''}" data-sv-mode="month">Mensuel</button><button class="${svChartMode === 'cumul' ? 'active' : ''}" data-sv-mode="cumul">Cumulé</button></div></div>
-      <div class="sv-legend2"><span><i class="sv-bar-plan" style="background:#d7e0da"></i>Prévu</span><span><i class="sv-bar-real" style="background:var(--sv-green)"></i>Réalisé</span></div>
-      ${svChart(E)}</section>`;
-
-    // Insights (max 3)
-    const insights = svInsights(E).slice(0, 3);
-    const insightsCard = insights.length ? `<section class="card">${insights.map(i => `<div class="sv-ins ${i.level}" ${i.attr || ''} ${i.attr ? 'style=cursor:pointer' : ''}><span class="ic">${i.icon}</span><span class="tx">${i.text}</span>${i.attr ? '<span class="chev">›</span>' : ''}</div>`).join('')}</section>` : '';
-
-    $('#view').innerHTML = `<div class="stack sv-page">
-      <p class="sv-sub">Construis ton avenir, un pas après l'autre.</p>
-      <div class="sv-heros">
-        <div class="sv-hero-a clickable" data-open-transfer><small>Épargne totale</small><b>${eur(pTotal)}</b><span class="up">${monthRealized > 0 ? '+' + eur(monthRealized) + ' ce mois' : 'toutes poches'}</span></div>
-        <div class="sv-hero-b clickable" data-edit-coverage-target><small>Couverture financière</small><b>${cov.toFixed(1).replace('.', ',')} mois</b><span style="font-size:10.5px;color:var(--mut)">Dépenses essentielles</span><div class="track"><span style="width:${covPct}%"></span></div></div>
-      </div>
-      ${validCard}
-      <div><div class="sec-head"><h2>Mes poches d'épargne</h2><button class="link" data-add-pocket>Gérer ›</button></div>
-      <section class="card">${pocketsHtml || '<div class="empty">Aucune poche. Ajoute-en une pour commencer.</div>'}</section></div>
-      ${timeline}
-      ${delayCard}
-      ${cumulCard}
-      ${chartCard}
-      ${insightsCard}
-    </div>`;
+    const pocketCards=`<section class="sv-full"><div class="sec-head"><h2>Mes poches d’épargne</h2><button class="link" data-add-pocket>Gérer ›</button></div><div class="sv-pocket-grid">${pockets||'<p class="sv-note">Aucune poche enregistrée.</p>'}</div></section>`;
+    const plan=curKey>=svRealKey()?svPlanned(curKey)+svCatchupPerMonth(curKey):monthRow.planned;
+    const observed=monthRow.observed;
+    const progress=observed&&plan>0?Math.round(Math.min(1,monthRow.realized/plan)*100):null;
+    const monthName=ML[month]+' '+year;
+    const monthly=`<section class="card sv-detail-card"><div class="sec-head"><h2>Mon épargne du mois</h2>${svIcon('calendar')}</div><small class="sv-note">${monthName} · Objectif de versement</small><b class="sv-primary-value">${plan===null?'—':eur(plan)}</b>
+      <div class="sv-metric-grid">${metric('Validé sur le mois',observed?eur(monthRow.realized):'—','good')}${metric('Reste à verser',progress===null?'—':eur(Math.max(0,Core.cents(plan)-Core.cents(monthRow.realized))/100),'attention')}</div>
+      ${progress===null?'':`<progress max="100" value="${progress}" aria-label="Engagement réalisé"></progress>${note(progress+' % de l’engagement réalisé')}`}
+      <button class="ghost" data-validate-saving="${curKey}">${observed?'Voir ou modifier ma validation':'Valider mon épargne'}</button></section>
+      <section class="sv-metric-grid">${metric('Retraits enregistrés',monthValue('withdraw'),'out')}${metric('Net du journal',monthValue('net'),'good')}</section>`;
+    const commitments=(extra.pockets||[]).map(p=>{
+      const rate=curKey>=svRealKey()?rcPocketRate(p,curKey):null;
+      const alloc=budget.monthlyData[curKey]?.savings?.alloc;
+      const amount=observed&&alloc&&Object.hasOwn(alloc,p.id)?eur(alloc[p.id]):'—';
+      return `<div class="row"><div><b>${esc(p.name||'Poche')}</b><small>${rate===null?'Objectif de la poche non reconstitué':eur(rate)+' prévu / mois'}</small></div><strong>${amount}</strong></div>`;
+    }).join('');
+    const yearRange=[...new Set([year,...Object.keys(budget.monthlyData).map(k=>Number(k.slice(0,4))),...(ledger||[]).map(e=>Number(e.date.slice(0,4)))])].filter(Number.isFinite);
+    const years=`<div class="sv-reg-year"><button type="button" class="ghost" aria-label="Année précédente" data-sv-year="-1"${svYear<=Math.min(...yearRange)?' disabled':''}>‹</button><b>${svYear}</b><button type="button" class="ghost" aria-label="Année suivante" data-sv-year="1"${svYear>=Math.max(...yearRange)?' disabled':''}>›</button></div>`;
+    const monthRows=E.rows.map(r=>`<div class="row"><b>${ML[r.month]}</b><span>${r.planned===null?'Prévu non renseigné':eur(r.planned)+' prévu'} · ${r.observed?eur(r.realized)+' validés':'Non renseigné'}</span></div>`).join('');
+    const chart=`<section class="card sv-detail-card"><div class="sec-head"><h2>Mon bilan mois par mois</h2>${years}</div>
+      ${note('Prévu enregistré et validations mensuelles')}
+      <div class="sv-modes"><button type="button" class="${svChartMode==='month'?'active':''}" data-sv-mode="month">Mensuel</button><button type="button" class="${svChartMode==='cumul'?'active':''}" data-sv-mode="cumul">Cumulé</button></div>
+      ${svChart(E)}<div class="sv-legend2"><span><i class="sv-bar-plan" style="background:#d7e0da"></i>Prévu</span><span><i class="sv-bar-real" style="background:#096348"></i>Validé</span></div>
+      <div class="sv-month-picks">${E.rows.filter(r=>r.key<=svRealKey()).map(r=>`<button class="ghost" type="button" data-sv-mo="${r.key}" aria-current="${r.key===curKey?'date':'false'}">${ML[r.month].slice(0,3)}.</button>`).join('')}</div>
+      <details class="a31-chart-details"><summary>Détail par mois</summary>${monthRows}</details></section>`;
+    const monthHistory=`<section class="card sv-detail-card"><h2>Mon historique du mois</h2>${note(monthName+' · '+(monthFlow?monthFlow.count+' mouvement(s) dans le journal':'historique indisponible'))}<button class="ghost" ${journalAttr(curKey)}>Voir les mouvements du mois ›</button></section>`;
+    const flowModes=[['all','Tout'],['deposit','Versements'],['withdraw','Retraits']].map(([m,label])=>`<button class="ghost" type="button" data-sv-flow="${m}" aria-pressed="${svFlowMode===m}">${label}</button>`).join('');
+    const flowDetail=(annualFlow?.rows||[]).filter(r=>r.count).length?`<details class="a31-chart-details"><summary>Détail du journal par mois</summary>${annualFlow.rows.map((r,i)=>r.count?`<div class="row"><b>${ML[i]}</b><span>${eur(r.net/100)} net dans le journal</span></div>`:'').join('')}</details>`:'';
+    const annualFlowCard=`<section class="sv-master-hero sv-detail-card"><small>Épargne nette · mouvements du journal · ${svYear}</small><b>${annualValue('net')}</b><small>Versements, retraits et corrections de capital enregistrés. L’historique antérieur n’est pas reconstitué.</small></section>
+      <section class="sv-metric-grid">${metric('Total versé dans le journal',annualValue('deposit'),'good')}${metric('Total retiré du journal',annualValue('withdraw'),'out')}${metric('Corrections nettes',annualValue('correction'))}${metric('Mouvements enregistrés',annualFlow?.count??'—')}</section>
+      <section class="card sv-detail-card"><h2>Mes versements et retraits</h2><div class="sv-flow-modes">${flowModes}</div>${svFlowGraph(annualFlow)}${flowDetail}${note('Le graphique ne représente pas les transferts et corrections. Ils restent consultables dans le journal.')}</section>`;
+    const historySummary=`<section class="card sv-detail-card"><h2>Validations mensuelles · ${svYear}</h2><div class="sv-metric-grid">${metric('Prévu enregistré',E.rows.some(r=>r.key<=svRealKey()&&r.planned!==null)?eur(E.plannedTotal):'—')}${metric('Validé sur les mois renseignés',E.rows.some(r=>r.observed)?eur(E.realizedTotal):'—','good')}</div>${note('Ces validations ne sont pas additionnées au journal. Elles ne prouvent pas le net de l’année; les anciens retraits et l’étendue de l’historique ne sont pas établis.')}</section>`;
+    const capital=`<section class="card sv-detail-card"><h2>Répartition de mon capital</h2><div class="sv-capital-split"><div class="sv-donut" role="img" aria-label="${Math.round(securityPct)} pour cent de réserve de sécurité" style="--sv-security:${securityPct}%"></div><div><b>${eur(pTotal)}</b>${note('Réserve de sécurité : '+eur(securityTotal))}${note('Projets et autres poches : '+eur(otherPockets))}</div></div></section>`;
+    const cov=coverageMonths();
+    const coverage=`<section class="card sv-detail-card"><h2>Couverture financière</h2>${cov>0?`<b class="sv-primary-value">${cov.toFixed(1).replace('.',',')} mois</b>`:'<p class="sv-note">Couverture non établie.</p>'}<button class="ghost" data-rc4-reserve-preview>Simuler la réserve de sécurité</button></section>`;
+    const shortfall=E.retardNet>0?('Écart de '+eur(E.retardNet)+' sur les engagements suivis en '+svYear+'. Il peut venir de versements partiels sans mois entièrement manqué.'):'Vérifie que ton prochain versement reste compatible avec les dépenses prévues.';
+    const counsel=(content)=>`<aside class="sv-counsel"><b>Conseil ORION</b>${note(content)}</aside>`;
+    const content={
+      mensuel:`${monthly}<section class="card sv-detail-card"><h2>Mes engagements du mois</h2>${commitments||note('Aucune poche enregistrée.')}<button class="ghost" data-a31-goal-preview>Rééquilibrer mes versements</button></section>${chart}${monthHistory}${counsel(shortfall)}<button class="ghost" data-a31-saving-preview>Simuler un rattrapage</button>`,
+      capital:`${capital}${pocketCards}${coverage}${counsel('Un transfert entre tes poches change la répartition, pas le capital total.')}`,
+      annuel:`<section class="card sv-detail-card"><div class="sec-head"><h2>Mon évolution annuelle</h2>${years}</div></section>${annualFlowCard}${historySummary}${counsel('Seules les périodes de même couverture peuvent être comparées. Le net annuel complet n’est pas établi.')}`,
+      historique:`<section class="card sv-detail-card"><h2>Mon historique d’épargne</h2>${note('Filtre par période, poche ou type. Les anciens mouvements ne sont pas reconstitués.')}<button type="button" class="ghost" ${journalAttr()}>Voir tout mon historique ›</button></section>${monthHistory}${counsel('Une correction reste liée à son mouvement d’origine. Rien n’est effacé.')}`
+    };
+    $('#view').innerHTML=`<div class="stack sv-page sv-master"><section class="sv-master-hero"><small>Mon épargne totale actuelle</small><b>${eur(pTotal)}</b><small>Capital réellement détenu dans les poches</small>
+      <div class="sv-master-split"><div><small>Épargne de sécurité</small><strong>${eur(securityTotal)}</strong></div><div><small>Projets et autres poches</small><strong>${eur(otherPockets)}</strong></div></div></section>
+      <div class="sv-master-actions" aria-label="Mouvements d’épargne">${movements}</div>
+      ${!movementReady?'<p class="sv-note">Les mouvements sont disponibles après activation du journal, hors état divergent.</p>':''}
+      <div class="sv-master-views" role="group" aria-label="Vues d’épargne">${modes}</div>${content[svPremiumView]}</div>`;
   }
 
   /* Graphique SVG prévu/réalisé (mensuel groupé ou cumulé) */
@@ -2224,12 +2651,12 @@
     const X = i => padL + (rows.length <= 1 ? iw / 2 : (i / (rows.length - 1)) * iw);
     let grid = '', ylab = '';
     if (svChartMode === 'month') {
-      const maxV = Math.max(1, ...rows.map(r => Math.max(r.planned, r.realized)));
+      const maxV = Math.max(1, ...rows.map(r => Math.max(r.planned ?? 0, r.observed ? r.realized : 0)));
       const nice = Math.ceil(maxV / 100) * 100 || 100;
       const Y = v => padT + ih - (v / nice) * ih;
       for (let g = 0; g <= 2; g++) { const v = nice * g / 2, yy = Y(v); grid += `<line class="sv-grid" x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}"/>`; ylab += `<text class="sv-axis" x="2" y="${(yy + 3).toFixed(1)}">${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : Math.round(v)}</text>`; }
       const bw = Math.min(9, iw / (rows.length * 2.6));
-      const bars = rows.map((r, i) => { const x = X(i); const yp = Y(r.planned), yr = Y(r.realized); return `<rect class="sv-bar-plan" x="${(x - bw - 1).toFixed(1)}" y="${yp.toFixed(1)}" width="${bw.toFixed(1)}" height="${(padT + ih - yp).toFixed(1)}" rx="2"/><rect class="sv-bar-real" x="${(x + 1).toFixed(1)}" y="${yr.toFixed(1)}" width="${bw.toFixed(1)}" height="${(padT + ih - yr).toFixed(1)}" rx="2"/>`; }).join('');
+      const bars = rows.map((r, i) => { const x = X(i); const yp = Y(r.planned), yr = Y(r.realized); return `${r.planned===null?"":`<rect class="sv-bar-plan" x="${(x - bw - 1).toFixed(1)}" y="${yp.toFixed(1)}" width="${bw.toFixed(1)}" height="${(padT + ih - yp).toFixed(1)}" rx="2"/>`}${r.observed?`<rect class="sv-bar-real" x="${(x + 1).toFixed(1)}" y="${yr.toFixed(1)}" width="${bw.toFixed(1)}" height="${(padT + ih - yr).toFixed(1)}" rx="2"/>`:""}`; }).join('');
       const xlab = rows.map((r, i) => `<text class="sv-axis" text-anchor="middle" x="${X(i).toFixed(1)}" y="${H - 6}">${['J','F','M','A','M','J','J','A','S','O','N','D'][r.month]}</text>`).join('');
       const hits = rows.map((r, i) => `<rect fill="transparent" data-sv-mo="${r.key}" x="${(X(i) - iw / (rows.length * 2 || 1)).toFixed(1)}" y="${padT}" width="${(iw / (rows.length || 1)).toFixed(1)}" height="${ih}"/>`).join('');
       return `<svg class="sv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">${grid}${ylab}${bars}${xlab}${hits}</svg>`;
@@ -2289,8 +2716,113 @@
       <div class="insight" style="margin-top:10px">Régularité : <b>${E.respected}/${E.evaluable.length || 0}</b> mois respectés (${E.regularity}%).</div>`);
   }
 
-  /* Plan de rattrapage */
+  // Lecture seule : applique au Bilan des hypothèses datées, jamais au budget.
+  function rc4SimEnd(month) {
+    return month+'-'+p2(lastDayOfMonth(+month.slice(0,4),+month.slice(5)-1));
+  }
+  function rc4SimCash(schedule) {
+    try {
+      const source=bilanV73(), last=schedule.at(-1)?.date;
+      if (!Number.isFinite(source.opening)) return {label:'Non évaluable : solde de départ non confirmé.'};
+      const model=window.ORION_INTELLIGENCE;
+      if (!model||!last) return {label:'Non évaluable : calendrier insuffisant.'};
+      const copy=structuredClone(source);
+      let undatedSaving=false;
+      for (const {date,extraCents} of schedule) {
+        const month=date.slice(0,7), m=copy.months[month];
+        if(!m||!Number.isSafeInteger(extraCents)||extraCents<0) return {label:'Non évaluable : données ou montants manquants.'};
+        const base=(extra.pockets||[]).reduce((sum,p)=>sum+Core.cents(rcPocketRate(p,month)),0)+Core.cents(svCatchupPerMonth(month));
+        const saved=m.savings?.fromAccount?Core.cents(m.savings.amount):0;
+        if(m.savings?.fromAccount && m.savings.paid!==true && saved>0 && !m.savings.date) undatedSaving=true;
+        // Le Bilan contient déjà l’épargne datée. Ne projeter que le complément
+        // de l’engagement connu, puis ajouter exactement le supplément simulé.
+        const amount=Math.max(0,base-saved)+extraCents;
+        if(!Number.isSafeInteger(base)||base<0||!Number.isSafeInteger(saved)||saved<0||!Number.isSafeInteger(amount))
+          return {label:'Non évaluable : montant d’épargne hors limites.'};
+        if(amount>0)m.expenses.push({name:'Épargne simulée (non enregistrée)',amount:amount/100,dueDate:date,paid:false});
+      }
+      const lastDay=Math.round((Date.parse(last+'T00:00:00Z')-Date.parse(source.today+'T00:00:00Z'))/86400000);
+      if(!Number.isSafeInteger(lastDay)||lastDay<0||lastDay>365) return {label:'Non évaluable sur la durée totale.'};
+      const evaluate=x=>model.advanced(x,{omitDecisions:true});
+      const before=evaluate(source), outcome=evaluate(copy);
+      if(undatedSaving||outcome.unknown.some(x=>x.kind!=='income'))
+        return {label:'Non évaluable : certaines sorties d’argent ne sont pas datées.'};
+      const conservative=structuredClone(copy);
+      for (const m of Object.values(conservative.months)) {
+        m.income=m.income.filter(x=>x.paid===true||Core.cents(x.amount)<0);
+        m.expenses=m.expenses.filter(x=>x.paid===true||Core.cents(x.amount)>=0);
+      }
+      const baseMin=before.series[lastDay]?.minimum;
+      const min=outcome.series[lastDay]?.minimum;
+      const conservativeMin=evaluate(conservative).series[lastDay]?.minimum;
+      if(![baseMin,min,conservativeMin].every(x=>Number.isFinite(x)&&Number.isSafeInteger(Core.cents(x))))return {label:'Non évaluable : calcul hors limites.'};
+      const label=min<0?'Tension prévue : le solde devient négatif.'
+        :conservativeMin<0?'Dépend des revenus attendus : sans eux, le solde devient négatif.'
+        :'Aucun déficit dans les flux renseignés, même sans les revenus attendus.';
+      return {label,baseMin,min,conservativeMin,last};
+    } catch (_) {return {label:'Non évaluable : vérifie les données de trésorerie.'};}
+  }
+  function rc4SimCashText(result) {
+    return result.last
+      ? `${result.label} Solde le plus bas jusqu’au ${dateLabelLong(result.last)} : ${eur(result.baseMin)} avant, ${eur(result.min)} avec le plan, ${eur(result.conservativeMin)} sans les entrées non reçues.`
+      : result.label;
+  }
+  function rc4ReservePreview(){
+    const marked=(extra.pockets||[]).filter(p=>p.security===true);
+    const pocket=marked.length===1?marked[0]:null;
+    const balance=Core.cents(pocket?.balance),target=Core.cents(pocket?.goal);
+    openSheet('Reconstituer ma réserve de sécurité', !pocket?'<p>Indique d’abord une poche de sécurité unique.</p>':
+      !Number.isSafeInteger(balance)||balance<0||!Number.isSafeInteger(target)||target<=0?'<p>Renseigne une cible chiffrée pour ta poche de sécurité. Aucun objectif de réserve n’est supposé.</p>':
+      `<div id="rc4ReserveSim" class="form"><p>Réserve : ${eur(balance/100)} · cible : ${eur(target/100)}.</p>
+      <label>Supplément mensuel simulé (€)<input name="extra" type="number" min="0" step="0.01" value="0" inputmode="decimal"></label>
+      <div id="rc4ReserveResult" class="card" role="status" aria-live="polite"></div>
+      <p>Aucun versement, virement ou changement de plan n’est enregistré.</p></div>`);
+    const form=$('#rc4ReserveSim');if(!form)return;
+    const input=form.querySelector('[name=extra]'), out=$('#rc4ReserveResult');
+    const update=()=>{
+      const extraCents=Core.cents(input.value);
+      if(input.value===''||!input.validity.valid||!Number.isSafeInteger(extraCents)||extraCents<0)
+        return void(out.textContent='Indique un montant valide, au centime près.');
+      const remaining=Math.max(0,target-balance);
+      if(!remaining)return void(out.textContent='La réserve de sécurité a déjà atteint sa cible.');
+      let cumulative=0, date=null;
+      const schedule=[];
+      for(let i=1;i<=60;i++){
+        const key=monthKeyAdd(svRealKey(),i), day=rc4SimEnd(key), standard=Core.cents(rcPocketRate(pocket,key));
+        const add=Math.min(extraCents,Math.max(0,remaining-cumulative-standard));
+        if(!Number.isSafeInteger(standard)||standard<0||!Number.isSafeInteger(cumulative+standard+add))return void(out.textContent='Montant ou engagement hors limites.');
+        if(i<=6)schedule.push({date:day,extraCents:add});
+        cumulative+=standard+add;
+        if(cumulative>=remaining){date=day;break;}
+      }
+      out.textContent=`Encore ${eur(remaining/100)} à réserver. ${date?'Cible estimée le '+dateLabelLong(date)+'.':'Cible non atteinte sur les 60 mois simulés.'} ${rc4SimCashText(rc4SimCash(schedule))}`;
+    };
+    form.addEventListener('input',update);update();
+  }
   function savingsCatchupSheet() {
+    const E=savingsPresentation(svYear??year), first=svRealKey();
+    // Une cible renseignée ne prouve pas que l’on a effectivement épargné zéro.
+    const assessed=r=>r.observed&&budget.monthlyData[r.key]?.savings?.planned!=null;
+    const cents=Math.max(0,E.rows.filter(r=>assessed(r)&&r.key<=first)
+      .reduce((sum,r)=>sum+Core.cents(r.planned)-Core.cents(r.realized),0));
+    const unknown=E.rows.some(r=>r.key<first&&!assessed(r)&&(r.planned===null||r.planned>0));
+    if(!Number.isSafeInteger(cents)||cents<0)return openSheet('Simuler un rattrapage','<p>Montant non évaluable.</p>');
+    const fmt=n=>eur(n/100);
+    const scheduled=Array.from({length:6},(_,i)=>svCatchupPerMonth(monthKeyAdd(first,i+1))).some(x=>x>0);
+    const rows=cents>0&&!scheduled?[1,3,6].map(n=>{
+      const base=Math.floor(cents/n), remainder=cents%n;
+      const schedule=Array.from({length:n},(_,i)=>({date:rc4SimEnd(monthKeyAdd(first,i+1)),extraCents:base+(i<remainder?1:0)}));
+      const payment=remainder?`${fmt(base)} à ${fmt(base+1)} par mois`:`${fmt(base)} par mois`;
+      return `<section class="card" data-rc4-catchup-months="${n}"><div class="row"><b>${n} mois</b><span>${payment}</span></div><p>${esc(rc4SimCashText(rc4SimCash(schedule)))}</p><details><summary>Échéances simulées</summary>${schedule.map(e=>`<div class="row"><span>${esc(dateLabelLong(e.date))}</span><b>${fmt(e.extraCents)}</b></div>`).join('')}</details></section>`;
+    }).join(''):'';
+    openSheet('Simuler un rattrapage', `<section class="card"><h2>${cents>0?`${fmt(cents)} à rattraper · mois documentés`:'Aucun retard chiffré sur les mois documentés'}</h2>
+      ${unknown?'<p>Certains mois ne sont pas vérifiés : leur écart réel peut être différent.</p>':''}
+      ${scheduled?'<p>Un rattrapage est déjà prévu : pas de second plan chiffré tant que celui-ci court.</p>':''}
+      <p>Les versements simulés commencent à la fin du mois prochain, en plus de l’engagement habituel. L’épargne de sécurité n’est pas mobilisée. Aucun montant n’est enregistré.</p></section>${rows}${!hybridProjection&&cents>0?'<button type="button" class="ghost" data-sv-legacy-catchup>Ouvrir le réglage historique du rattrapage</button>':''}`);
+  }
+
+  /* Plan de rattrapage */
+  function legacySavingsCatchupSheet() {
     const E = savingsEngine(svYear); const R = E.retardNet;
     if (R <= 0) { openSheet('Rattrapage', '<div class="empty">Aucun retard à rattraper. 🎉</div>'); return; }
     const opts = [[1, Math.ceil(R)], [3, Math.ceil(R / 3)], [6, Math.ceil(R / 6)]];
@@ -2314,42 +2846,66 @@
      ===================================================================== */
   const GL_COLORS = ['#7b5bd6', '#2f6bd6', '#f0932b', '#12a45f', '#e84393', '#16a1a1'];
   function glLinkedPocket(g) { return g.linkedPocketId ? (extra.pockets || []).find(p => p.id === g.linkedPocketId) : null; }
-  function glCurrent(g) { const p = glLinkedPocket(g); return p ? num(p.balance) : num(g.current); }
-  function glContribution(g) { const p = glLinkedPocket(g); return p ? num(p.monthlyTarget) : num(g.contribution); }
+  const h4AllocatedRows = hybridProjection ? Hybrid.read().reservations : [];
+  function h4GoalAllocation(g){return h4AllocatedRows.find(x=>x.kind==='goal'&&x.targetId===g.id&&x.pocketId===g.linkedPocketId);}
+  function h4Restricted(g){return h4AllocatedRows.some(x=>x.pocketId===g.linkedPocketId);}
+  function a33Shared(g) { return !!g.linkedPocketId && !h4GoalAllocation(g) && (h4Restricted(g) || goals.filter(x => !x.archived && x.linkedPocketId === g.linkedPocketId).length > 1); }
+  function h4ExplicitPocket(p){return Hybrid?.read()?.reservations?.filter(r=>r.pocketId===p?.id)||[];}
+  function glCurrent(g) {
+    const p=glLinkedPocket(g);
+    if(!p)return num(g.current);
+    const rows=h4ExplicitPocket(p);
+    if(!rows.length)return num(p.balance);
+    return (rows.find(r=>r.kind==='goal'&&r.targetId===g.id)?.cents||0)/100;
+  }
+  function glContribution(g, m=monthKeyAdd(svRealKey(),1)) {
+    const p=glLinkedPocket(g);
+    return p ? (a33Shared(g)||h4Restricted(g)?0:rcPocketRate(p,m)) : num(g.contribution)+rc4Applied(m).filter(x=>x.kind==='goal'&&x.targetId===g.id).reduce((sum,x)=>sum+x.amountCents,0)/100;
+  }
   function glColor(g, i) { return g.color || GL_COLORS[i % GL_COLORS.length]; }
   function glRemaining(g) { return Math.max(0, num(g.target) - glCurrent(g)); }
   function glProgress(g) { return num(g.target) ? (glCurrent(g) / num(g.target)) * 100 : 0; }
   function glDone(g) { return num(g.target) > 0 && glCurrent(g) >= num(g.target); }
   function glMonthsToTarget(g) { return g.targetDate ? Math.max(0, monthsBetween(today(), g.targetDate)) : null; }
   function glNeeded(g) { const mt = glMonthsToTarget(g); return mt != null ? glRemaining(g) / Math.max(1, mt) : null; }
-  function glProjMonths(g, contribOverride) { const c = contribOverride != null ? contribOverride : glContribution(g); return c > 0 ? Math.ceil(glRemaining(g) / c) : null; }
+  function glProjMonths(g, contribOverride) {
+    const p=glLinkedPocket(g);
+    const affects=contribOverride==null&&rc4Applied(monthKeyAdd(svRealKey(),1)).some(x=>x.kind==='goal'&&x.targetId===g.id);
+    if(affects){
+      let remaining=Core.cents(glRemaining(g)), n=0;
+      if(!Number.isSafeInteger(remaining))return null;
+      while(remaining>0&&n<600){
+        const amount=Core.cents(glContribution(g,monthKeyAdd(svRealKey(),++n)));
+        if(!Number.isSafeInteger(amount)||amount<0)return null;
+        remaining-=amount;
+      }
+      return remaining<=0?n:null;
+    }
+ if(hybridProjection&&p&&!a33Shared(g)&&!h4Restricted(g)&&contribOverride==null&&(extra.rcGoalPlans||[]).some(plan=>plan.end>svRealKey()&&(plan.from===p.id||plan.to===p.id)))return RcGoals.estimate({extra},p.id,svRealKey(),Core.cents(glRemaining(g))); const c = contribOverride != null ? contribOverride : glContribution(g); return c > 0 ? Math.ceil(glRemaining(g) / c) : null; }
   function glAddMonths(n) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + n); return d; }
   function glProjDate(g, contribOverride) { const m = glProjMonths(g, contribOverride); return m != null ? glAddMonths(m) : null; }
   function glStatus(g) {
     if (glDone(g)) return { key: 'done', label: 'Objectif atteint', cls: 'done' };
-    const c = glContribution(g);
-    if (!g.targetDate) return c > 0 ? { key: 'nodate', label: `≈ ${glProjMonths(g)} mois à ce rythme`, cls: 'nodate' } : { key: 'nocontrib', label: 'Définir une contribution', cls: 'nodate' };
-    if (c <= 0) return { key: 'nocontrib', label: 'Définir une contribution', cls: 'nodate' };
+    const estimate=glProjMonths(g);
+    if (!g.targetDate) return estimate != null ? { key: 'nodate', label: `≈ ${estimate} mois selon les versements prévus`, cls: 'nodate' } : { key: 'nocontrib', label: 'Définir une contribution', cls: 'nodate' };
+    if (estimate == null) return { key: 'nocontrib', label: 'Définir une contribution', cls: 'nodate' };
     const proj = glProjDate(g); const tgt = new Date(g.targetDate + 'T12:00:00');
     const delta = monthsBetween(iso(proj.getFullYear(), proj.getMonth(), 1), iso(tgt.getFullYear(), tgt.getMonth(), 1)); // >0 si cible après proj = avance
     if (delta >= 1) return { key: 'ahead', label: `En avance d'environ ${delta} mois`, cls: 'ahead', delta };
     if (delta <= -1) return { key: 'late', label: `En retard d'environ ${-delta} mois`, cls: 'late', delta };
     return { key: 'ontime', label: 'À l\'heure', cls: 'ontime', delta: 0 };
   }
-  /* Suivi mensuel d'un objectif lié : prévu = contribution, réalisé = montant réellement
-     affecté à la poche ce mois-là (m.savings.alloc[pocketId]) — même donnée qu'Épargne. */
-  function glMonthlyTracking(g, y) {
-    const p = glLinkedPocket(g); const rows = [];
-    const rk = svRealKey();
-    for (let m = 0; m < 12; m++) {
-      const k = `${y}-${p2(m + 1)}`; if (k > rk) continue;
-      const sv = budget.monthlyData[k] && budget.monthlyData[k].savings;
-      const planned = glContribution(g);
-      let realized = 0;
-      if (p && sv && sv.paid) realized = (sv.alloc && sv.alloc[p.id] != null) ? num(sv.alloc[p.id]) : 0;
-      rows.push({ key: k, month: m, planned, realized, validated: !!(sv && sv.paid) });
-    }
-    return rows;
+  // L’historique A3 atteste des affectations validées, pas des retraits ou de leur destination.
+  function a33PocketHistory(p) {
+    if (!p) return '';
+    const rows = Object.entries(budget.monthlyData).filter(([k,m]) =>
+      /^\d{4}-(0[1-9]|1[0-2])$/.test(k) && k <= svRealKey() && m?.savings?.paid === true &&
+      Object.hasOwn(m.savings.alloc || {}, p.id) && m.savings.alloc[p.id] != null &&
+      Number.isFinite(Number(m.savings.alloc[p.id])) && Number(m.savings.alloc[p.id]) >= 0
+    ).sort(([a],[b]) => b.localeCompare(a));
+    return `<details class="card"><summary>Versements enregistrés pour la poche</summary>
+      ${rows.length ? rows.map(([k,m]) => `<div class="row"><span>${ML[Number(k.slice(5))-1]} ${esc(k.slice(0,4))}</span><b>${eur(m.savings.alloc[p.id])}</b></div>`).join('') : '<p>Aucun versement mensuel affecté n’est documenté.</p>'}
+      <small>Les transferts et retraits ne disposent pas d’un journal dans cette version.</small></details>`;
   }
   function primaryGoal() { const act = goals.filter(g => !g.archived); return act.find(g => g.primary) || act[0] || null; }
 
@@ -2365,84 +2921,241 @@
     return arr;
   }
 
+  function a33GoalFunding(active) {
+    const targetSum = active.reduce((s, g) => s + num(g.target), 0);
+    const funding = new Map();
+    for (const g of active) {
+      const p=glLinkedPocket(g), explicit=h4ExplicitPocket(p).length>0, id=explicit ? g : p || g;
+      const group=funding.get(id) || {stock:Math.max(0,Core.cents(glCurrent(g))), target:0};
+      group.target+=Math.max(0,Core.cents(g.target));
+      funding.set(id,group);
+    }
+    const groups=[...funding.values()];
+    const currentSum=groups.reduce((sum,g)=>sum+g.stock,0)/100;
+    const remainSum=groups.reduce((sum,g)=>sum+Math.max(0,g.target-g.stock),0)/100;
+    return {targetSum,currentSum,remainSum};
+  }
+
   function renderGoals() {
     setTitle('Objectifs', false);
-    const active = goals.filter(g => !g.archived);
-    const archived = goals.filter(g => g.archived);
-    const targetSum = active.reduce((s, g) => s + num(g.target), 0);
-    const currentSum = active.reduce((s, g) => s + glCurrent(g), 0);
-    const doneSum = active.filter(glDone).reduce((s, g) => s + num(g.target), 0);
-    const globalPct = targetSum ? Math.round((currentSum / targetSum) * 100) : 0;
-    const remainSum = Math.max(0, targetSum - currentSum);
-
-    const overview = `<div>
-      <div class="gl-ovh">Vue d'ensemble</div>
-      <div class="gl-ov">
-        <div class="gl-ovc tot"><small>Total objectifs</small><b>${eur(targetSum)}</b><span class="u">${active.length} actif${active.length > 1 ? 's' : ''}</span></div>
-        <div class="gl-ovc done"><small>Déjà atteint</small><b>${eur(currentSum)}</b><span class="u">${globalPct}% du total</span></div>
-        <div class="gl-ovc run"><small>En cours</small><b>${eur(remainSum)}</b><span class="u">${100 - globalPct}% du total</span></div>
-      </div></div>`;
-
+    const active=goals.filter(g=>!g.archived);
+    const archived=goals.filter(g=>g.archived);
+    // Une poche commune sans allocation explicite ne prouve aucune part.
+    const targetSum=active.reduce((a,g)=>a+Core.cents(g.target),0)/100;
+    const funding=a33GoalFunding(active.filter(g=>!a33Shared(g)&&!glLinkedPocket(g)?.security));
+    const shared=active.filter(g=>a33Shared(g)||glLinkedPocket(g)?.security);
+    const currentSum=funding.currentSum;
+    const remainSum=funding.remainSum;
+    const effort=active.filter(g=>!a33Shared(g)&&!glLinkedPocket(g)?.security)
+      .reduce((a,g)=>a+Math.max(0,Core.cents(glContribution(g))),0)/100;
+    const covered=targetSum>0 ? Math.round(Math.max(0,Math.min(1,(funding.targetSum-remainSum)/targetSum))*100) : null;
+    const currentView=['plan','done'].includes(glView)?glView:'projects';
+    const masterTabs=[['projects','Mes projets'],['plan','Mon plan'],['done','Réalisations']]
+      .map(([id,label])=>`<button type="button" class="gl-tab ${currentView===id?'active':''}" data-gl-view="${id==='projects'?'list':id}" aria-pressed="${currentView===id}">${label}</button>`).join('');
+    const overview=`<section class="gl07-hero"><small>Mon capital réservé aux projets</small><b>${eur(currentSum)}</b>
+      ${covered===null?'':`<progress max="100" value="${covered}" aria-label="Part des cibles couverte et documentée"></progress>`}
+      <div class="gl07-hero-meta"><span>Objectif global : ${eur(targetSum)}</span>${covered===null?'':`<strong>${covered} %</strong>`}</div>
+      ${shared.length?'<small>La progression ne compte que les parts documentées.</small>':''}</section>
+      <div class="gl07-pair"><section class="card"><small>Reste à financer${shared.length?' (parts connues)':''}</small><b>${eur(remainSum)}</b></section>
+      <section class="card"><small>Effort mensuel prévu</small><b>${eur(effort)}</b></section></div>`;
     const sortLabel = { progress: 'Progression', priority: 'Priorité', date: 'Échéance', amount: 'Montant' }[glSort];
-    const tabs = `<div class="gl-tabs">
-      <button class="gl-tab ${glView === 'list' ? 'active' : ''}" data-gl-view="list">Liste</button>
-      <button class="gl-tab ${glView === 'table' ? 'active' : ''}" data-gl-view="table">Tableau</button>
-      <button class="gl-tab gl-sort" data-gl-sort>Trier : ${sortLabel} ⇅</button>
-    </div>`;
+    const tabs = `<details class="card gl07-view-options"${glView==='table'?' open':''}><summary>Comparaison et tri</summary><div class="gl-tabs">
+      <button type="button" class="gl-tab ${glView === 'list' ? 'active' : ''}" data-gl-view="list">Liste</button>
+      <button type="button" class="gl-tab ${glView === 'table' ? 'active' : ''}" data-gl-view="table">Tableau</button>
+      <button type="button" class="gl-tab gl-sort" data-gl-sort>Trier : ${sortLabel} ⇅</button>
+    </div></details>`;
 
     let body;
     if (!active.length) {
       body = '<section class="card"><div class="empty">Aucun objectif. Appuie sur « + Nouvel objectif » pour créer ton premier projet.</div></section>';
     } else if (glView === 'list') {
       body = glSorted().map((g, i) => {
-        const col = glColor(g, goals.indexOf(g)); const pct = Math.round(glProgress(g)); const done = glDone(g);
-        const contrib = glContribution(g);
-        return `<div class="gl-card clickable" data-gl-detail="${g.id}">
+        const col = glColor(g, goals.indexOf(g)); const shared = a33Shared(g); const pct = shared ? 0 : Math.round(glProgress(g)); const done = !shared && glDone(g);
+        const contrib = shared ? 0 : glContribution(g);
+        return `<article class="gl-card">
+          <div class="gl07-project-main">
           <div class="gl-emo" style="background:${col}1a">${esc(g.e || '🎯')}</div>
           <div class="gl-body">
-            <div class="gl-row1"><span class="gl-name">${g.primary ? '<span class="gl-star">★</span> ' : ''}${esc(g.n)}</span>${done ? '<span class="gl-done">✓</span>' : `<span class="gl-pct" style="color:${col}">${pct}%</span>`}</div>
-            ${done ? `<div class="gl-amt"><b>${eur(g.target)}</b> · <span class="gl-done">Objectif atteint !</span></div>` : `<div class="gl-amt"><b>${eur(glCurrent(g))}</b> / ${eur(g.target)}</div>`}
-            <div class="gl-bar"><span style="width:${Math.min(100, pct)}%;background:${col}"></span></div>
+            <div class="gl-row1"><span class="gl-name">${g.primary ? '<span class="gl-star">★</span> ' : ''}${esc(g.n)}</span>${shared ? '<small>Poche commune</small>' : done ? '<span class="gl-done">✓</span>' : `<span class="gl-pct" style="color:${col}">${pct}%</span>`}</div>
+            ${shared ? `<div class="gl-amt">Cible : ${eur(g.target)} · Part non définie</div>` : done ? `<div class="gl-amt"><b>${eur(g.target)}</b> · <span class="gl-done">Objectif atteint !</span></div>` : `<div class="gl-amt"><b>${eur(glCurrent(g))}</b> / ${eur(g.target)}</div>`}
+            ${shared ? '' : `<div class="gl-bar"><span style="width:${Math.min(100, pct)}%;background:${col}"></span></div>`}
             <div class="gl-row3"><span>${g.targetDate ? 'Échéance : ' + dateLabelLong(g.targetDate).replace(/^\d+ /, '').replace(/(\w)\w* (\d{4})/, (m0, a, b) => m0) : (done ? 'Atteint' : 'Sans date')}</span><span class="contrib">${contrib > 0 ? eur(contrib) + ' /mois' : ''}</span></div>
-          </div></div>`;
+          </div></div>
+          <details class="gl07-project-details"><summary>Détail et simulation</summary>
+            ${shared?'':`<div class="gl07-project-metrics">
+              <div><small>Reste à financer</small><b>${eur(glRemaining(g))}</b></div>
+              <div><small>Effort mensuel prévu</small><b>${eur(contrib)}</b></div>
+            </div>`}
+            <div class="gl07-detail-actions"><button type="button" class="ghost" data-gl-detail="${esc(g.id)}">Ouvrir l’objectif</button>
+              <button type="button" class="ghost" data-a31-goal-preview="${esc(g.id)}">Simuler</button></div>
+          </details></article>`;
       }).join('');
     } else {
       // Tableau + résumé global + donut catégories
-      const rows = glSorted().map((g) => { const col = glColor(g, goals.indexOf(g)); const pct = Math.round(glProgress(g)); const done = glDone(g); return `<div class="gl-trow clickable" data-gl-detail="${g.id}">
+      const rows = glSorted().map((g) => { const col = glColor(g, goals.indexOf(g)); const shared = a33Shared(g); const pct = shared ? 0 : Math.round(glProgress(g)); const done = !shared && glDone(g); return `<div class="gl-trow clickable" data-gl-detail="${esc(g.id)}">
         <span class="te">${esc(g.e || '🎯')}</span><span class="tn">${esc(g.n)}</span>
-        <span class="tc"><b>${eur(glCurrent(g))}</b><small>épargné</small></span>
-        <span class="tc"><b>${eur(glRemaining(g))}</b><small>reste</small></span>
-        <span class="tp" style="color:${done ? 'var(--gl-p4)' : col}">${done ? '✓' : pct + '%'}</span></div>`; }).join('');
-      // Répartition par catégorie (part du montant cible)
-      const catMap = {}; active.forEach((g, i) => { const c = g.cat || g.n; catMap[c] = (catMap[c] || 0) + num(g.target); });
-      const catKeys = Object.keys(catMap).sort((a, b) => catMap[b] - catMap[a]);
-      let acc = 0; const conic = catKeys.map((c, i) => { const p = targetSum ? catMap[c] / targetSum * 100 : 0; const seg = `${GL_COLORS[i % GL_COLORS.length]} ${acc}% ${acc + p}%`; acc += p; return seg; }).join(',');
-      body = `<section class="card gl-tbl">${rows}</section>
-        <div class="gl-ovh" style="margin-top:14px">Résumé global</div>
-        <div class="gl-glob">
-          <div class="gl-globc"><small>Total objectifs</small><b>${eur(targetSum)}</b></div>
-          <div class="gl-globc"><small>Déjà épargné</small><b class="pos">${eur(currentSum)} · ${globalPct}%</b></div>
-          <div class="gl-globc"><small>Reste à épargner</small><b>${eur(remainSum)}</b></div>
-        </div>
-        <section class="card" style="margin-top:12px"><div class="sec-head"><h2>Répartition par catégorie</h2></div>
-          <div class="gl-donut-wrap"><div class="gl-donut" style="background:conic-gradient(${conic || '#e9efeb 0 100%'})"><div class="gl-donut-c"><div><b style="font-size:14px;color:var(--ink)">${active.length}</b><br>objectifs</div></div></div>
-          <div class="gl-legl">${catKeys.slice(0, 6).map((c, i) => `<div class="gl-leg"><i style="background:${GL_COLORS[i % GL_COLORS.length]}"></i><span>${esc(c)}</span><b>${targetSum ? Math.round(catMap[c] / targetSum * 100) : 0}%</b></div>`).join('')}</div></div></section>`;
+        <span class="tc"><b>${shared ? '—' : eur(glCurrent(g))}</b><small>${shared ? 'Poche commune' : 'épargné'}</small></span>
+        <span class="tc"><b>${shared ? '—' : eur(glRemaining(g))}</b><small>reste</small></span>
+        <span class="tp" style="color:${done ? 'var(--gl-p4)' : col}">${shared ? '—' : done ? '✓' : pct + '%'}</span></div>`; }).join('');
+      const comparison = glSorted().map(g => {
+        const pct = Math.max(0,Math.min(100,Math.round(glProgress(g))));
+        return `<div class="row a31-goal-compare"><span>${esc(g.n)}</span>${a33Shared(g) ? '<small>Part non définie</small>' : num(g.target)>0 ? `<progress max="100" value="${pct}" aria-label="Progression : ${esc(g.n)}"></progress><b>${pct}%</b>` : '<small>Sans cible</small>'}</div>`;
+      }).join('');
+      body = `<section class="card gl-tbl">${rows}</section><section class="card"><div class="sec-head"><h2>Comparer mes objectifs</h2></div>${comparison}</section>`;
+
     }
 
-    const archivedCard = archived.length ? `<details style="margin-top:6px"><summary class="link" style="cursor:pointer;padding:6px 2px">Objectifs terminés (${archived.length}) ›</summary>
-      <section class="card" style="margin-top:8px">${archived.map(g => `<div class="gl-trow clickable" data-gl-detail="${g.id}"><span class="te">${esc(g.e || '🎯')}</span><span class="tn">${esc(g.n)}</span><span class="tc"><b>${eur(g.target)}</b><small>atteint</small></span><span class="tp pos">✓</span></div>`).join('')}</section></details>` : '';
-
-    $('#view').innerHTML = `<div class="stack gl-page">
-      <p class="gl-sub">Construis tes projets, un pas après l'autre.</p>
-      <div class="sec-head" style="margin:0 2px"><button class="link" data-go="plus">‹ Retour</button><button class="action" style="width:auto;padding:9px 14px" data-add-goal>＋ Nouvel objectif</button></div>
-      ${overview}${tabs}<div>${body}</div>${archivedCard}
+    const plan=`<section class="card"><h2>Ma capacité financière</h2><p><b>${eur(effort)} / mois</b> d’effort prévu et documenté.</p>
+      <p class="gl07-note">Les poches de sécurité restent à part. Un effort prévu ne prouve pas le montant disponible sur ton compte.</p></section>
+      <section class="card"><h2>Rééquilibrer mes objectifs</h2><p>Compare deux poches avant de confirmer un ajustement. Aucun mouvement de fonds n’est déclenché ici par la consultation.</p>
+      <button type="button" class="action" data-a31-goal-preview>Prévisualiser un rééquilibrage</button></section>
+      <section class="card"><h2>Effort libéré</h2><p>Un objectif atteint ne suffit pas à prouver un effort disponible. Aucune réaffectation automatique.</p></section>`;
+    const achievements=archived.filter(g=>!a33Shared(g)&&!glLinkedPocket(g)?.security&&glDone(g));
+    const otherArchives=archived.filter(g=>!achievements.includes(g));
+    const historyRows=rows=>rows.map(g=>`<button type="button" class="ghost gl07-history" data-gl-detail="${esc(g.id)}">${esc(g.n)} · ${eur(g.target)}</button>`).join('');
+    const done=`<section class="card"><h2>Mes réalisations</h2>${historyRows(achievements)||'<p>Aucune réalisation documentée.</p>'}
+      <p class="gl07-note">Comparaison annuelle indisponible : une date d’échéance n’est pas la date de réalisation d’un projet.</p></section>
+      ${otherArchives.length?`<section class="card"><h2>Autres objectifs archivés</h2>${historyRows(otherArchives)}</section>`:''}`;
+    const history=`<details class="card"><summary>Historique de mes objectifs</summary><p>Les mouvements de poche sont consultables dans le journal d’épargne.</p>
+      ${typeof window.ORION_HYBRID_APP?.read === 'function'?'<button type="button" class="ghost" data-hybrid-journal>Consulter le journal d’épargne</button>':'<p>Journal indisponible dans cette version.</p>'}</details>`;
+    $('#view').innerHTML = `<div class="stack gl-page gl07-page">
+      <div class="sec-head"><h1>Mes objectifs</h1><button type="button" class="action" data-add-goal>＋ Nouveau</button></div>
+      ${overview}<nav class="gl-tabs" aria-label="Espaces Objectifs">${masterTabs}</nav>
+      ${currentView==='plan'?plan:currentView==='done'?done:tabs+'<div>'+body+'</div>'}${history}
     </div>`;
   }
 
   /* Détail objectif (fidèle maquette : montant, ring, reste, contribution, statut,
      scénarios "Et si ?", graphique projection, infos clés, actions). */
+  /* A3.1 : scénarios sur les champs A3 existants. Aucun stockage ni déplacement réel. */
+  function rc4GoalBlock(a,b,withdrawal) {
+    if (!a||(!withdrawal&&!b)) return '';
+    if(a.security||a===securityPocket()||a.id===securityPocket()?.id) return 'Poche de sécurité protégée : garde cette réserve intacte dans ce scénario.';
+    if (withdrawal) {
+      if(h4ExplicitPocket(a).length||goals.filter(g=>!g.archived&&g.linkedPocketId===a.id).length>1)
+        return 'Retrait non évaluable : la poche contient des parts réservées ou partagées. Aucun partage n’est supposé.';
+      if ((budget.recurringTemplates||[]).some(t=>t.kind==='expense'&&t.linkedPocketId===a.id))
+        return 'Retrait non évaluable : des dépenses sont liées à cette poche.';
+    } else if((extra.rcGoalPlans||[]).some(p=>p.end>=monthKeyAdd(svRealKey(),1)&&[a.id,b.id].some(k=>k===p.from||k===p.to))) {
+      return 'Une répartition temporaire est déjà prévue sur une de ces poches : compare après sa fin pour éviter le chevauchement.';
+    }
+    return '';
+  }
+  function rc4GoalTimeline(g,p,delta,rateDelta,duration){
+    const start=svRealKey(), remaining=Core.cents(g.target)-Core.cents(glCurrent(g))+delta;
+    if(!Number.isSafeInteger(remaining))return 'Projection indisponible : montant hors limites.';
+    if (remaining<=0) return 'Cible déjà financée.';
+    const date=g.targetDate;
+    const valid=typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date+'T00:00:00Z'))&&
+      new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date;
+    let funded=0,residual=Math.max(0,remaining), ownDate=null;
+    const todayDate=today();
+    for(let i=1;i<=60;i++){
+      const key=monthKeyAdd(start,i), day=rc4SimEnd(key);
+      const rate=Core.cents(rcPocketRate(p,key))+(duration===0||i<=duration?rateDelta:0);
+      if(!Number.isSafeInteger(rate)||rate<0||!Number.isSafeInteger(funded+rate))return 'Projection indisponible : versement hors limites.';
+      funded+=rate;
+      if(valid&&day<=date)residual=Math.max(0,remaining-funded);
+      if(funded>=remaining){ownDate=day;break;}
+    }
+    const due=!valid?'Échéance non renseignée.'
+      :date<todayDate?'Échéance passée.'
+      :ownDate&&ownDate<=date?`Objectif couvert avant le ${dateLabelLong(date)} dans ce scénario.`
+      :date>rc4SimEnd(monthKeyAdd(start,60))?'Échéance hors de la fenêtre de projection de 60 mois.'
+      :`Encore ${eur(residual/100)} à financer à la date du ${dateLabelLong(date)}.`;
+    return `${ownDate?'Cible estimée le '+dateLabelLong(ownDate)+'.':'Cible non atteinte sur les 60 mois simulés.'} ${due}`;
+  }
+
+  function a31GoalsPreview(id = '') {
+    const pk = extra.pockets || [];
+    const selected = goals.find(g => g.id === id);
+    const pocket = selected && glLinkedPocket(selected);
+    if (!pk.length) return openSheet('Simuler mes objectifs', '<p>Aucune poche disponible.</p>');
+    const opts = pk.map(p => `<option value="${esc(p.id)}"${pocket?.id === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+    openSheet('Simuler mes objectifs', `<div id="a31GoalsSim" class="form">
+      <label>Action<select name="mode"><option value="split">Rééquilibrer les versements mensuels</option><option value="temporary">${hybridProjection?'Rééquilibrer temporairement':'Simuler un rééquilibrage temporaire'}</option><option value="withdraw">Simuler un retrait</option></select></label>
+      <label>Poche source<select name="source">${opts}</select></label>
+      <label data-a31-target>Poche destinataire<select name="destination">${opts}</select></label>
+      <label>Montant (€)<input type="number" name="amount" min="0" step="0.01" value="0" inputmode="decimal"></label>
+      <label data-a33-duration hidden>Durée (mois)<input type="number" name="months" min="1" max="60" step="1" value="3" inputmode="numeric"></label>
+      <div id="a31GoalResult" class="card" role="status" aria-live="polite"></div>
+      <button type="button" class="action" data-a32-apply-split disabled>Confirmer les nouveaux versements mensuels</button>
+      <p>Les montants des simulations ne sont pas enregistrés. La confirmation règle seulement les futurs versements proposés : elle ne déplace pas d’argent. Un retrait se confirme dans le journal d’épargne. ${hybridProjection?'Une répartition temporaire ne déplace aucun fonds.':'Les répartitions temporaires restent simulées.'}</p>
+    </div>${hybridProjection&&(extra.rcGoalPlans||[]).length?`<details class="card"><summary>Répartitions temporaires enregistrées</summary>${extra.rcGoalPlans.map(p=>`<p>${esc(p.start)} à ${esc(p.end)} · ${eur(p.amountCents/100)}/mois : ${esc(pk.find(x=>x.id===p.from)?.name||'Poche')} → ${esc(pk.find(x=>x.id===p.to)?.name||'Poche')}</p>`).join('')}</details>`:''}`);
+    const form = $('#a31GoalsSim');
+    const dest = form.querySelector('[name=destination]');
+    const from = form.querySelector('[name=source]');
+    if (!pocket) from.value=pk.find(p=>!p.security&&p.id!==securityPocket()?.id)?.id||from.value;
+    if (pk.length > 1) dest.value = pk.find(p => p.id !== from.value)?.id || '';
+    const update = () => {
+      const mode = form.querySelector('[name=mode]').value;
+      const withdrawal = mode === 'withdraw';
+      const temporary = mode === 'temporary';
+      const duration = form.querySelector('[name=months]');
+      duration.parentElement.hidden = !temporary;
+      duration.parentElement.style.display = temporary ? '' : 'none';
+      const months = Number(duration.value);
+      form.querySelector('[data-a31-target]').hidden = withdrawal;
+      form.querySelector('[data-a31-target]').style.display = withdrawal ? 'none' : '';
+      dest.disabled = withdrawal;
+      const a = pk.find(p => p.id === from.value), b = pk.find(p => p.id === dest.value);
+      const input = form.querySelector('[name=amount]');
+      const out = $('#a31GoalResult');
+      const available = !a ? 0 : Core.cents(withdrawal ? a.balance : a.monthlyTarget);
+      const delta = Core.cents(input.value);
+      const apply=form.querySelector('[data-a32-apply-split]');
+      const canApply=mode==='split'||temporary&&hybridProjection;
+      apply.hidden=!canApply; apply.style.display=canApply?'':'none';
+      apply.textContent=temporary?'Confirmer la répartition temporaire':'Confirmer les nouveaux versements mensuels';
+      apply.disabled=!canApply||(temporary&&(!duration.validity.valid||!Number.isInteger(months)||months<1||months>60))||!a||!b||a.id===b.id||!input.validity.valid||!Number.isSafeInteger(delta)||delta<=0||delta>available||
+        !Number.isSafeInteger(Core.cents(b?.monthlyTarget)+delta);
+      if (!a || (!withdrawal && (!b || b.id === a.id)))
+        return void (out.textContent = 'Choisis deux poches distinctes pour le rééquilibrage.');
+      if (input.value === '' || !input.validity.valid || !Number.isSafeInteger(delta) || delta < 0 || delta > available)
+        return void (out.textContent = 'Montant invalide ou supérieur au montant disponible sur la poche source.');
+      if (temporary && (!duration.validity.valid || !Number.isInteger(months) || months < 1 || months > 60))
+        return void (out.textContent = 'Choisis une durée entre 1 et 60 mois.');
+      if (!withdrawal && (!Number.isSafeInteger(Core.cents(b.monthlyTarget) + delta) || Core.cents(b.monthlyTarget) < 0))
+        return void (out.textContent = 'Versement de la poche destinataire invalide.');
+      const blocked=rc4GoalBlock(a,b,withdrawal);
+      if(blocked){apply.disabled=true;return void(out.textContent=blocked);}
+      const scope = new Set([a.id, ...(withdrawal ? [] : [b.id])]);
+      const rows = goals.filter(g => !g.archived && scope.has(glLinkedPocket(g)?.id));
+      const summary = withdrawal
+        ? `Solde de la poche : ${eur(available / 100)} → ${eur((available-delta) / 100)}`
+        : `Versements : ${esc(a.name)} ${eur((available-delta)/100)}/mois · ${esc(b.name)} ${eur((Core.cents(b.monthlyTarget)+delta)/100)}/mois. Total inchangé.`;
+      const periods=Array.from({length:temporary?Math.min(months,6):6},(_,i)=>({date:rc4SimEnd(monthKeyAdd(svRealKey(),i+1)),extraCents:0}));
+      const cash=withdrawal?'Ce scénario ne compte pas le retrait comme une entrée sur ton compte.':
+        rc4SimCashText(rc4SimCash(periods))+(temporary&&months>6?' Seuls les six premiers mois sont évalués en trésorerie.':'');
+      out.innerHTML = `<b>${summary}</b><p data-rc4-goal-cash>${esc(cash)}</p>`+
+        (temporary ? `<p>Pendant ${months} mois, puis retour aux réglages actuels. Aucun changement enregistré.</p>` : '') + rows.map(g => {
+        const p = glLinkedPocket(g);
+        if (a33Shared(g)||h4Restricted(g)) return `<div class="row"><b>${esc(g.n)}</b><small>Poche partagée ou affectée : aucun versement individuel futur supposé.</small></div>`;
+        const target=Core.cents(g.target);
+        if(!Number.isSafeInteger(target)||target<=0)return `<div class="row"><b>${esc(g.n)}</b><small>Aucune cible chiffrée.</small></div>`;
+        const rate=withdrawal?0:p.id===a.id?-delta:delta;
+        const balanceDelta=withdrawal?delta:0;
+        const remaining=Math.max(0,target-Core.cents(glCurrent(g))+balanceDelta);
+        const before=rc4GoalTimeline(g,p,0,0,0);
+        const after=rc4GoalTimeline(g,p,balanceDelta,rate,temporary?months:0);
+        return `<div class="card"><b>${esc(g.n)}</b><p><small>${eur(remaining/100)} restant à financer · ${esc(after)}</small></p>${before!==after?`<details><summary>Comparer au plan actuel</summary><p>${esc(before)}</p></details>`:''}</div>`;
+      }).join('') + (rows.length ? '' : '<p>Aucun objectif actif lié aux poches sélectionnées.</p>');
+    };
+    form.addEventListener('input', update);
+    form.addEventListener('change', update);
+    update();
+  }
+
   function goalDetail(id) {
     const g = goals.find(x => x.id === id); if (!g) return;
+    if (!g.archived && a33Shared(g)) {
+      const p = glLinkedPocket(g);
+      if (p) return openSheet('Détail de l’objectif', `<div class="gl-d-head"><div class="gl-d-emo">${esc(g.e || '🎯')}</div><div style="flex:1;min-width:0"><b>${esc(g.n)}</b><small>Poche commune : ${esc(p.name)}</small></div><button class="link" data-edit-goal="${esc(g.id)}">Modifier</button></div>
+        <section class="card"><div class="row"><b>Cible du projet</b><span>${eur(g.target)}</span></div><div class="row"><b>Solde commun</b><span>${eur(p.balance)}</span></div><p>Ce solde est partagé entre plusieurs objectifs. La part et la date de chaque projet ne sont pas établies.</p></section>
+        <button type="button" class="ghost" data-a31-goal-preview="${esc(g.id)}">Simuler un rééquilibrage ou un retrait</button>
+        ${a33PocketHistory(p)}
+        <button type="button" class="ghost" data-gl-primary="${esc(g.id)}">${g.primary ? '★ Principal' : 'Définir principal'}</button>`);
+    }
     const i = goals.indexOf(g); const col = glColor(g, i);
     const cur = glCurrent(g), tgt = num(g.target), pct = Math.round(glProgress(g)), rem = glRemaining(g);
     const contrib = glContribution(g); const st = glStatus(g);
@@ -2452,7 +3165,7 @@
     const R = 30, C = 2 * Math.PI * R, off = C * (1 - Math.min(1, pct / 100));
     const ring = `<svg class="gl-ring" viewBox="0 0 74 74"><circle cx="37" cy="37" r="${R}" fill="none" stroke="#eef2f0" stroke-width="7"/><circle cx="37" cy="37" r="${R}" fill="none" stroke="${col}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 37 37)"/><text x="37" y="41" text-anchor="middle" font-size="15" font-weight="800" fill="${col}">${pct}%</text></svg>`;
     // scénarios Et si ?
-    const baseC = contrib > 0 ? contrib : 50;
+    const baseC = Math.max(0, contrib);
     const scn = [baseC, baseC + 25, baseC + 50, baseC + 100].map((c, idx) => {
       const pm = glProjMonths(g, c); const d = pm != null ? glAddMonths(pm) : null;
       const baseM = glProjMonths(g, baseC); const delta = (baseM != null && pm != null) ? baseM - pm : null;
@@ -2460,10 +3173,6 @@
     }).join('');
     // graphique projection
     const chart = goalProjChart(g, col);
-    // suivi lié
-    const trackRows = glLinkedPocket(g) ? glMonthlyTracking(g, (svYear || year)).filter(r => r.planned > 0) : [];
-    const retard = trackRows.reduce((s, r) => s + Math.max(r.planned - r.realized, 0), 0);
-
     openSheet('Détail de l\'objectif', `
       <div class="gl-d-head"><div class="gl-d-emo" style="background:${col}1a">${esc(g.e || '🎯')}</div><div style="flex:1;min-width:0"><b>${g.primary ? '★ ' : ''}${esc(g.n)}</b><small>${g.targetDate ? 'Échéance : ' + dateLabelLong(g.targetDate) + (mt != null ? ` (dans ${mt} mois)` : '') : 'Sans date cible'}</small></div><button class="link" data-edit-goal="${g.id}">Modifier</button></div>
       <div class="gl-d-main"><div class="gl-d-amt"><b>${eur(cur)}</b> <small>/ ${eur(tgt)}</small><div class="gl-d-rest">${glDone(g) ? '🎉 Objectif atteint' : eur(rem) + ' restants'}</div></div>${ring}</div>
@@ -2475,11 +3184,11 @@
         <div class="k"><small>Date estimée</small><b>${projTxt}</b></div>
       </div>
       ${contrib > 0 && needed != null && needed > contrib + 1 ? `<div class="insight" style="border-left-color:${col}">Il manque environ <b>${eur(needed - contrib)}/mois</b> pour tenir l'échéance.</div>` : ''}
+      <button type="button" class="ghost" data-a31-goal-preview="${esc(id)}">Simuler un rééquilibrage ou un retrait</button>
       <div class="sec-head" style="margin-top:14px"><h2>Et si j'épargnais plus ?</h2></div>${scn}
       <div class="sec-head" style="margin-top:14px"><h2>Progression de l'objectif</h2></div>
       <section class="card">${chart}</section>
-      ${trackRows.length ? `<div class="sec-head" style="margin-top:14px"><h2>Suivi mensuel</h2>${retard > 0 ? `<button class="link" data-sv-catchup>Rattraper ›</button>` : ''}</div>
-        <section class="card">${trackRows.map(r => { const imp = r.realized >= r.planned ? '✓' : r.planned > 0 ? '+' + ((r.planned - r.realized) / Math.max(1, glContribution(g))).toFixed(1).replace('.', ',') + ' mois' : '—'; return `<div class="gl-mrow"><span class="mn">${ML[r.month].slice(0, 4)}.</span><span class="mc"><small>Prévu</small>${eur(r.planned)}</span><span class="mc"><small>Réalisé</small>${eur(r.realized)}</span><span class="mi ${r.realized >= r.planned ? 'pos' : 'neg'}">${imp}</span></div>`; }).join('')}</section>` : ''}
+      ${a33PocketHistory(glLinkedPocket(g))}
       <div class="sec-head" style="margin-top:14px"><h2>Informations clés</h2></div>
       <section class="card">
         ${g.cat ? `<div class="gl-info"><b>Catégorie</b><span>${esc(g.cat)}</span></div>` : ''}
@@ -2497,7 +3206,13 @@
     const cur = glCurrent(g), tgt = num(g.target), contrib = glContribution(g);
     const W = 320, H = 150, padL = 30, padR = 8, padT = 10, padB = 20, iw = W - padL - padR, ih = H - padT - padB;
     const months = contrib > 0 ? Math.min(24, Math.max(3, glProjMonths(g) || 12)) : 12;
-    const pts = []; for (let i = 0; i <= months; i++) pts.push(Math.min(tgt || cur, cur + contrib * i));
+    const p=glLinkedPocket(g);
+    const pts=[Math.min(tgt||cur,cur)];
+    let cumulative=cur;
+    for(let i=1;i<=months;i++){
+      const monthly=p&&hybridProjection&&!a33Shared(g)&&!h4Restricted(g)?rcPocketRate(p,monthKeyAdd(svRealKey(),i)):contrib;
+      cumulative+=monthly;pts.push(Math.min(tgt||cur,cumulative));
+    }
     const maxV = Math.max(tgt || 1, ...pts, 1);
     const X = i => padL + (i / months) * iw, Y = v => padT + ih - (v / maxV) * ih;
     let grid = '', ylab = '';
@@ -2532,7 +3247,7 @@
     setTitle('Ma stratégie', false);
     const rate = stratPreviewRate != null ? stratPreviewRate : num(extra.strategy?.rate);
     const x = strategyCalc(rate);
-    const rates = extra.strategy.scenarioRates || { prudent: 5, central: 7, dynamique: 10 };
+    const rates = extra.strategy?.scenarioRates || { prudent: 5, central: 7, dynamique: 10 };
     const scenarios = SCENARIOS.map(s => ({ ...s, rate: num(rates[s.key]) || s.rate }));
     const engines = {}; scenarios.forEach(s => { engines[s.key] = financeEngine(x.capital, x.monthly, s.rate, x.horizon); });
     const centralEngine = engines.central || x.engine;
@@ -2753,74 +3468,674 @@
 
   function menuRow(ic, title, sub, action) { return `<div class="row clickable" ${action || ''}><div class="ico">${ic}</div><div class="row-main"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`; }
 
+  // Les actions isolées sont validées contre la même révision que l'écran.
+  function rc2Money(raw){
+    const m=/^(\d+)(?:\.(\d{1,2}))?$/.exec(raw??'');
+    if(!m)throw Error('Indique un montant exact en euros.');
+    const n=Number(m[1])*100+Number((m[2]||'').padEnd(2,'0'));
+    if(!Number.isSafeInteger(n)||n>1e14)throw Error('Montant hors limites.');
+    return n;
+  }
+  function h3NativeWrite(action) {
+    if (!hybridProjection || !Number.isSafeInteger(hybridRevision)) throw Error('Recharge le budget avant de confirmer.');
+    return Hybrid.writeNative(action, hybridRevision).then(() => location.reload());
+  }
+
+  function h3TogglePaid(control) {
+    if (!['income','expense'].includes(control.dataset.toggle)) throw Error('Opération introuvable.');
+    const field=control.dataset.toggle === 'income' ? 'income' : 'expenses';
+    const month=key(), index=Number(control.dataset.index);
+    const displayed=monthObj(month)[field]?.[index], row=budget.monthlyData[month]?.[field]?.[index];
+    if (!Number.isSafeInteger(index) || index<0 || !displayed || !row || !row.id ||
+      displayed.id!==row.id || displayed.paid!==row.paid || row.templateId || row.recurring || row.autoEventExpense ||
+      row.sourceType || row.sourceEventId || row.sourceOccurrenceDate || row.sourceArchived ||
+      budget.monthlyData[month][field].filter(x=>x?.id===row.id).length!==1)
+      throw Error('Cette opération ne peut pas être validée ici : son identité ou son origine doit être vérifiée.');
+    const paid=row.paid!==true;
+    return h3NativeWrite({kind:'paid',month,field,index:Hybrid.nativeIndex(month,field,row.id),id:row.id,paid,date:paid?today():''});
+  }
+
+  function h2Movement(initialKind='transfer') {
+    const hybrid=window.ORION_HYBRID_APP, state=hybrid?.read();
+    if (!state) throw Error('Active d’abord le journal d’épargne.');
+    const candidate=hybrid.role==='candidat';
+    const selected=kind=>kind===initialKind?' selected':'';
+    const pockets=extra.pockets.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    const corrected=new Set(state.entries.filter(e=>e.kind==='correction').map(e=>e.corrects));
+    const corrections=state.entries.filter(e=>e.kind!=='correction'&&!corrected.has(e.id))
+      .map(e=>`<option value="${esc(e.id)}">${esc(e.date)} · ${eur(e.cents/100)} · ${esc(e.id)}</option>`).join('');
+    openSheet('Nouveau mouvement d’épargne',`<form id="h2Move" class="form" data-revision="${state.revision}">
+      <label>Mouvement<select name="kind"><option value="transfer"${selected('transfer')}>Transfert entre poches</option><option value="deposit"${selected('deposit')}>Apport à une poche</option>
+      ${candidate?`<option value="withdraw"${selected('withdraw')}>Retrait d’une poche</option><option value="correction">Corriger un mouvement</option>`:''}</select></label>
+      <label>Poche source<select name="from"><option value="">Aucune / hors des poches</option>${pockets}</select></label>
+      <label>Poche destinataire<select name="to"><option value="">Aucune / hors des poches</option>${pockets}</select></label>
+      <label>Montant (€)<input name="amount" type="number" step="0.01" min="0.01" inputmode="decimal"></label>
+      ${candidate?`<label>Mouvement à corriger (correction uniquement)<select name="corrects"><option value="">Choisir</option>${corrections}</select></label>
+      <label>Motif (correction uniquement)<input name="reason" maxlength="160"></label>`:''}
+      <p class="insight">Seuls les soldes des poches changent. Rien n’est ajouté aux dépenses, revenus ou mouvements bancaires.</p>
+      <button class="action">Enregistrer le mouvement</button></form>`);
+  }
+
+  async function h2Save(form, fd) {
+    const h=window.ORION_HYBRID_APP, kind=fd.get('kind'), state=h.read();
+    const expected=Number(form.dataset.revision);
+    if (!state || state.revision!==expected) throw Error('Le journal a changé. Rouvre le formulaire avant de confirmer.');
+    let from=fd.get('from')||null, to=fd.get('to')||null, cents, add={};
+    if(kind==='correction'){
+      const prev=state.entries.find(e=>e.id===fd.get('corrects'));
+      const reason=String(fd.get('reason')||'').trim();
+      if(!prev || !reason || reason.length>160)throw Error('Choisis le mouvement à corriger et indique un motif.');
+      from=prev.to;to=prev.from;cents=prev.cents;add={corrects:prev.id,reason};
+    }else{
+      const money=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(fd.get('amount')||''));
+      cents=money ? Number(money[1])*100+Number((money[2]||'').padEnd(2,'0')) : 0;
+      if(!Number.isSafeInteger(cents)||cents<=0)throw Error('Saisis un montant positif avec deux décimales au maximum.');
+      if(kind==='deposit'&&from)throw Error('Pour un apport, laisse la source hors des poches. Sinon, choisis Transfert.');
+      if(kind==='withdraw'&&to)throw Error('Pour un retrait, laisse la destination hors des poches. Sinon, choisis Transfert.');
+    }
+    const e={id:crypto.randomUUID(),date:today(),kind,from,to,cents,...add};
+    try{await h.append(e,expected);}
+    catch(err){throw Error((err.message||'Enregistrement interrompu.')+' Vérifie le journal avant de ressaisir un mouvement.');}
+    location.reload();
+  }
+
+  function showHybridJournal(initialMonth) {
+    openSheet('Journal d’épargne', '<section class="stack" id="hybridJournal"></section>');
+    const box = $('#hybridJournal');
+    const line = (tag, parent, value, cls) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      node.textContent = value;
+      parent.append(node);
+      return node;
+    };
+    let state;
+    try {
+      state = window.ORION_HYBRID_APP.read();
+      if (state !== null && (!Array.isArray(state?.entries) || state.entries.some(e =>
+        !e || typeof e.id !== 'string' || typeof e.date !== 'string' || typeof e.kind !== 'string' ||
+        !Number.isSafeInteger(e.cents)))) throw new Error('Journal invalide');
+    } catch {
+      line('p', box, 'Lecture impossible. Aucune donnée n’a été modifiée.', 'insight');
+      return;
+    }
+    if(state){
+      const action=line('button',box,'Nouveau mouvement','action');
+      action.type='button';
+      action.setAttribute('data-h2-open-movement','');
+    }
+    if (!state?.entries.length) {
+      line('p', box, 'Aucun mouvement historisé dans ce journal. Les anciens mouvements ne sont pas reconstitués.', 'insight');
+      return;
+    }
+    const label = id => typeof id === 'string' && id ?
+      (extra.pockets.find(p => p.id === id)?.name || 'Poche ' + id) : 'Non renseigné';
+    const kinds = new Map([['transfer','Transfert'],['withdraw','Retrait'],['deposit','Versement'],['correction','Correction']]);
+    line('p', box, 'Ce journal ne reconstitue pas les anciens mouvements.', 'insight');
+    const search=line('div',box,'','stack');
+    const monthLabel=line('label',search,'Période du journal');
+    const period=line('select',monthLabel,'');
+    const selected=key();
+    const all=line('option',period,'Toutes les périodes');all.value='all';
+    const months=[...new Set([selected,...state.entries.map(e=>e.date.slice(0,7))])].sort().reverse();
+    for(const k of months){const [y,m]=k.split('-');line('option',period,ML[Number(m)-1]+' '+y).value=k;}
+    period.value=months.includes(initialMonth)?initialMonth:'all';
+    const pocketLabel=line('label',search,'Poche');
+    const pocket=line('select',pocketLabel,'');pocket.setAttribute('aria-label','Poche');
+    line('option',pocket,'Toutes les poches').value='all';
+    for(const id of Object.keys(state.balances))line('option',pocket,label(id)).value=id;
+    pocket.addEventListener('change',render);
+    const controls=line('div',search,'','sv-journal-filters');
+    const results=line('section',box,'','stack');
+    controls.setAttribute('role','group');controls.setAttribute('aria-label','Filtrer les mouvements');
+    results.setAttribute('aria-live','polite');results.dataset.svJournalResults='';
+    const filters=[['all','Tout'],['deposit','Versés'],['withdraw','Retirés'],['transfer','Transferts'],['correction','Corrections']];
+    let kind='all';
+    const buttons=filters.map(([k,label])=>{
+      const b=line('button',controls,label,'ghost');b.type='button';
+      b.addEventListener('click',()=>{kind=k;render();});return b;
+    });
+    period.addEventListener('change',render);
+    function render(){
+      buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(filters[i][0]===kind)));
+      results.replaceChildren();
+      const entries=state.entries.filter(e=>(kind==='all'||e.kind===kind)&&(period.value==='all'||e.date.slice(0,7)===period.value)&&(pocket.value==='all'||e.from===pocket.value||e.to===pocket.value));
+      if(!entries.length){line('p',results,'Aucun mouvement dans ce filtre.');return;}
+      const recent=entries.slice(-50).reverse();
+      if(entries.length>recent.length)line('p',results,'50 dernières écritures pour ce filtre.');
+      for (const e of recent) {
+        const card = line('article', results, '', 'card');
+        const heading = line('div', card, '', 'sec-head');
+        line('b', heading, kinds.get(e.kind) || 'Mouvement');
+        line('b', heading, eur(e.cents / 100));
+        line('p', card, e.date + ' · ' + label(e.from) + ' → ' + label(e.to));
+        if(e.reason)line('p',card,e.reason);
+        const details = line('details', card, '');
+        line('summary', details, 'Références');
+        const reference = line('p', details, e.id + (e.corrects ? ' · Corrige : ' + e.corrects : ''));
+        reference.style.overflowWrap = 'anywhere';
+      }
+    }
+    render();
+  }
+
+
+  function h4Reserves(){
+    const state=Hybrid?.read();
+    if(!state)return;
+    const rows=state.reservations||[];
+    const name=(a)=>a.kind==='goal' ? (goals.find(g=>g.id===a.targetId)?.n||a.targetId) :
+      (extra.birthdays.find(b=>b.id===a.targetId)?.name||a.targetId);
+    const targets=[
+      ...goals.filter(g=>g.id&&g.linkedPocketId&&!g.archived).map(g=>({kind:'goal',targetId:g.id,date:'',label:'Objectif · '+g.n})),
+      ...extra.birthdays.map(b=>({kind:'birthday',targetId:b.id,date:window.ORION_H4_RESERVE.next(b,today()),label:'Anniversaire · '+b.name})).filter(t=>t.targetId&&t.date)
+    ];
+    // Les occurrences passées restent visibles et peuvent être libérées explicitement.
+    const options=[...targets];
+    for(const a of rows) if(!options.some(t=>t.kind===a.kind&&t.targetId===a.targetId&&t.date===a.date))
+      options.push({...a,label:'Affectation existante · '+name(a)});
+    openSheet('Affectations de poches',`<section class="stack">
+      <section class="card"><h2>Dans chaque poche</h2>${extra.pockets.map(p=>{
+        const used=rows.filter(a=>a.pocketId===p.id).reduce((s,a)=>s+a.cents,0);
+        return `<div class="row"><b>${esc(p.name)}</b><small>${eur(used/100)} affectés · ${eur((state.balances[p.id]-used)/100)} non affectés</small></div>`;
+      }).join('')}</section>
+      <section class="card"><h2>Mes affectations</h2>${rows.length?rows.map(a=>`<div class="row"><b>${esc(name(a))}</b><small>${a.date?esc(dateLabelLong(a.date))+' · ':''}${esc(extra.pockets.find(p=>p.id===a.pocketId)?.name)} · ${eur(a.cents/100)}</small></div>`).join(''):'<p>Aucune affectation enregistrée.</p>'}</section>
+      <form class="form" id="h4Reserve" data-revision="${state.revision}">
+      <label>Pour<select name="target" required><option value="">Choisir</option>${options.map(t=>`<option value="${esc(JSON.stringify([t.kind,t.targetId,t.date]))}">${esc(t.label)}${t.date?' · '+esc(dateLabelLong(t.date)):''}</option>`).join('')}</select></label>
+      <label>Poche<select name="pocketId" required><option value="">Choisir</option>${extra.pockets.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+      <label>Montant affecté (€)<input type="number" step="0.01" min="0" inputmode="decimal" name="amount" required></label>
+      <small>0 € libère une affectation existante. Affecter une somme ne déplace pas d’argent et ne crée ni dépense ni paiement bancaire.</small>
+      <button class="action">Confirmer l’affectation</button></form></section>`);
+  }
+
+  let h4Plan=null;
+  function h4Reconcile(){
+    h4Plan=null;
+    const d=Hybrid.reconcilePreview();
+    const label={new:'Nouvelle',modified:'Modifiée',deleted:'Supprimée',conflict:'Conflit'};
+    const row=(x)=>x ? `${x.field==='income'?'Revenu':'Dépense'} · ${esc(x.month)} · ${esc(x.row.name)} · ${eur(x.row.amount)} · ${x.row.paid?'réglée/reçue':'non réglée/reçue'}${x.row.cat?' · '+esc(CATS[x.row.cat]||x.row.cat):''}${x.row.dueDate?' · prévue le '+esc(dateLabelLong(x.row.dueDate)):''}${x.row.paidDate?' · réglée/reçue le '+esc(dateLabelLong(x.row.paidDate)):''}`:'Absente';
+    openSheet('Rapprocher R3 et HYBRID',`<section class="stack" id="h4Reconcile">
+      <p class="insight">Rien n’est fusionné automatiquement. Les deux historiques et tes décisions seront conservés. Une opération sans identité fiable n’est pas rapprochée.</p>
+      ${d.unsupported.length?'<section class="card"><h2>Rapprochement bloqué</h2>'+d.unsupported.map(msg=>'<p>'+esc(msg)+'</p>').join('')+'</section>':''}
+      ${d.rows.map((r,i)=>`<section class="card"><h2>${esc(label[r.status]||r.status)}</h2>
+       <small><b>Avant la bascule :</b> ${row(r.before)}<br><b>R3 :</b> ${row(r.left)}<br><b>HYBRID :</b> ${row(r.right)}</small>
+       ${r.possibleDuplicate?'<p>Doublon possible : R3 n’est pas importable pour cette ligne.</p>':''}
+       <label>Décision<select name="decision" data-key="${esc(r.key)}"><option value="">Choisir</option>
+       <option value="keep">Garder HYBRID</option>${r.choices.includes('adopt')?'<option value="adopt">Adopter la décision R3</option>':''}</select></label></section>`).join('')}
+      ${!d.unsupported.length?`<button class="action" data-h4-preview>Prévisualiser les effets</button>
+       <div id="h4Impact" class="stack" aria-live="polite"></div><button class="action" data-h4-confirm hidden>Confirmer le rapprochement</button>`:''}</section>`);
+  }
+  function h4Choices(){
+    return Object.fromEntries([...document.querySelectorAll('#h4Reconcile [name=decision]')].map(e=>[e.dataset.key,e.value]));
+  }
+  function h4Preview(){
+    h4Plan=null;
+    const button=$('[data-h4-confirm]');button.hidden=true;
+    const out=$('#h4Impact');out.replaceChildren();
+    const selected=h4Choices();
+    const d=Hybrid.reconcilePreview(selected);
+    if(!d.token)throw Error('Rapprochement bloqué. Rouvre les différences.');
+    h4Plan={token:d.token,selected:JSON.stringify(selected)};
+    const explain=document.createElement('p');
+    explain.textContent=d.impacts.length?'Variation des montants par mois, par rapport à HYBRID :':'Aucun changement des montants HYBRID.';
+    out.append(explain);
+    for(const x of d.impacts){
+      const p=document.createElement('p');p.className='card';
+      p.textContent=`${x.month} · revenus prévus ${tSign(x.delta.income/100)} · dépenses prévues ${tSign(x.delta.expenses/100)} · dépenses réglées ${tSign(x.delta.paidExpenses/100)} · solde des mouvements réglés ${tSign(x.delta.netPaid/100)}`;
+      out.append(p);
+    }
+    button.hidden=false;
+  }
+  function h4Archives(){
+    const items=Hybrid.archives();
+    openSheet('Décisions de rapprochement', `<section class="stack"><p>Les fichiers d’origine sont conservés. Un export d’archive n’est pas une restauration automatique.</p>
+      ${items.map(a=>`<section class="card"><b>${esc(dateLabelLong(a.date))}</b> · ${a.count} décision(s)
+       <button class="link" data-h4-archive="${esc(a.id)}">Exporter les sources et décisions</button></section>`).join('')}</section>`);
+  }
+  function h4Download(name,data){
+    const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+    const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
+
+  // Panoramas Plus en lecture seule ; les écritures passent par les actions historiques et HYBRID.
+  function rmBirthdayDate(b){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(b?.birthDate||''))return null;
+    const birth=new Date(b.birthDate+'T00:00:00Z');
+    if(!Number.isFinite(+birth)||birth.toISOString().slice(0,10)!==b.birthDate||b.birthDate>today())return null;
+    const now=today();let y=+now.slice(0,4), date=birthdayOccurrenceForYear(b,y);
+    if(date<now)date=birthdayOccurrenceForYear(b,++y);
+    return {date,days:Math.round((Date.parse(date)-Date.parse(now))/86400000),age:y-birth.getUTCFullYear()};
+  }
+  function rc4Applied(m){
+    if(m<actualMonthKey())return []; // aucune réécriture des mois clôturés
+    return (releasePlan?.decisions||[]).filter(x=>x.active&&x.start<=m);
+  }
+  function rmCreditRelease(){
+    const entries=(releasePlan?.releases||[]).slice().sort((a,b)=>a.end.localeCompare(b.end));
+    // Priorité au retard de preuve, puis à la prochaine baisse, puis à la dernière baisse confirmée.
+    return entries.find(x=>x.state==='a-confirmer')||entries.find(x=>x.state==='prevue')||entries.filter(x=>x.state==='confirmee').at(-1)||null;
+  }
+  function rc4ReleaseLabel(x){
+    return x.state==='prevue'?'Baisse prévue en '+rmMonthLabel(x.end):
+      x.state==='confirmee'?'Baisse confirmée depuis '+rmMonthLabel(x.end):'Règlement à confirmer avant réaffectation';
+  }
+  function rc4ShowPlan(parent,inBilan=false){
+    const r=rmCreditRelease(), decisions=releasePlan?.decisions||[];
+    if(!parent||(!r&&!decisions.length))return;
+    const card=document.createElement('details');
+    card.className='card';card.dataset.rc4Context=inBilan?'bilan':page;
+    const summary=document.createElement('summary');summary.textContent='Mensualités et plan budgétaire';card.append(summary);
+    const note=document.createElement('p');
+    note.textContent=r?rc4ReleaseLabel(r)+(r.state==='a-confirmer'?'':' · '+eur(r.amount/100)+'/mois')+'. Une baisse de charge n’est pas un nouveau revenu.':'Aucune baisse vérifiable.';
+    card.append(note);
+    const planned=rc4Applied(actualMonthKey()).filter(x=>x.kind!=='living').reduce((sum,x)=>sum+x.amountCents,0);
+    const living=rc4Applied(actualMonthKey()).filter(x=>x.kind==='living').reduce((sum,x)=>sum+x.amountCents,0);
+    if(decisions.length){
+      const line=document.createElement('p');
+      line.textContent=rmMonthLabel(actualMonthKey())+' : '+eur(planned/100)+' à mettre de côté selon le plan · '+eur(living/100)+' laissés au reste pour vivre. Aucun versement réel.';
+      card.append(line);
+    }
+    const link=document.createElement('button');link.type='button';link.className='link';link.dataset.go='installments';link.textContent='Voir les échéanciers et les décisions';card.append(link);
+    parent.append(card);
+  }
+  function rc4ReleaseForm(id){
+    const c=releasePlan?.releases.find(x=>x.creditId===id), previous=releasePlan?.decisions.find(x=>x.creditId===id);
+    const locked=Hybrid.status?.().diverged;
+    const history=(releasePlan?.history||[]).filter(x=>x.creditId===id);
+    const options=releasePlan?.options||[];
+    const permitted=c?.state==='confirmee'&&!locked;
+    const current=previous?'<p>Plan enregistré : '+eur(previous.amountCents/100)+'/mois · '+esc(previous.destination)+(previous.active?'':' · En attente de justificatif ou de destination valide')+'.</p>':'';
+    return (c||previous||history.length)?'<details class="card" data-rc4-panel><summary>Planifier la mensualité libérée</summary>'+current+
+      (permitted?`<form class="form" id="rc4ReleaseForm" data-credit="${esc(id)}">
+        <p>Baisse de charge confirmée : <b>${eur(c.amount/100)}/mois</b>. Vérifie que ton budget peut supporter cet effort. Le réglage modifie le plan à partir du mois en cours, pas le solde bancaire.</p>
+        <label>Utiliser la mensualité pour<select name="destination" required><option value="">Choisir</option>${options.map((x,i)=>`<option value="${i}" ${x.kind===previous?.kind&&x.targetId===previous?.targetId?'selected':''}>${esc(x.kind==='saving'?'Épargne · '+x.name:x.kind==='goal'?'Objectif · '+x.name:'Reste pour vivre')}</option>`).join('')}</select></label>
+        <label>Montant mensuel prévu (€)<input name="amount" required type="number" inputmode="decimal" step="0.01" min="0.01" max="${c.amount/100}" value="${previous?previous.amountCents/100:''}"></label>
+        <label><input name="confirmed" type="checkbox" required> Je confirme ce réglage du plan, sans mouvement d’argent.</label>
+        <button class="action">Enregistrer le plan</button></form>`:'<p>Le débit doit être intégralement imputé et la dernière échéance prévue passée avant de définir un plan.</p>')+
+      (!locked&&previous?`<button type="button" class="ghost" data-rc4-stop="${esc(id)}">Arrêter ce réglage</button>`:'')+
+      (history.length?'<details><summary>Journal des décisions</summary>'+history.slice().reverse().map(x=>{const label=options.find(o=>o.kind===x.kind&&o.targetId===x.targetId)?.name||x.targetId||'Reste pour vivre';return `<p>${esc(x.date)} · ${x.kind==='stop'?'Réglage arrêté':eur(x.amountCents/100)+'/mois · '+esc(label)}</p>`;}).join('')+'</details>':'')+'</details>':'';
+  }
+  function rmMonthLabel(key){return new Date(key+'-01T12:00:00').toLocaleDateString('fr-FR',{month:'long',year:'numeric'});}
+  function rmPlusFilter(){
+    const strip=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+    const q=strip($('#rmPlusSearch')?.value||'');let count=0;
+    document.querySelectorAll('#view [data-rm-family]').forEach(group=>{
+      let any=false;
+      group.querySelectorAll('[data-rm-topic]').forEach(tile=>{const show=!q||strip(tile.textContent).includes(q);tile.hidden=!show;if(show){count++;any=true;}});
+      group.hidden=!any;
+    });
+    const empty=$('#rmPlusEmpty');if(empty)empty.hidden=count>0;
+  }
   function renderPlus() {
     setTitle('Plus', false);
-    const lastBackup = backups[0];
-    $('#view').innerHTML = `<div class="stack">
-      <section class="card menu-profile"><div class="avatar">●</div><div><b>Mon Budget</b><br><small style="color:var(--mut)">Gérez votre budget facilement</small></div></section>
-      <div><div class="group-title">Gestion</div><section class="card menu">
-        ${menuRow('◎','Bien démarrer / vérifier mon budget','','data-setup')}
-        ${menuRow('▣','Solde de départ du mois','','data-opening-balance')}
-        ${menuRow('▦','Catégories et enveloppes','','data-envelopes')}
-        ${menuRow('↻', 'Règles de récurrence', `${(budget.recurringTemplates||[]).length} actives`, 'data-open-recurring')}
-      </section></div>
-      <div><div class="group-title">Outils &amp; sauvegardes</div><section class="card menu">
-        ${menuRow('⇩', 'Exporter toutes mes données', '', 'data-export')}
-        ${menuRow('⇧', 'Importer / restaurer un fichier', '', 'data-import')}
-        ${menuRow('🗄️', 'Sauvegardes automatiques', lastBackup ? 'Dernière : ' + new Date(lastBackup.ts).toLocaleString('fr-FR') : 'Aucune pour le moment', 'data-go="backups"')}
-      </section></div>
-      <div><div class="group-title">Patrimoine</div><section class="card menu plus-strategy">
-        ${menuRow('↗', 'Ma stratégie', 'Investissement · point de bascule · projections', 'data-go="strategy"')}
-        ${menuRow('🎯', 'Objectifs', 'Projets et effort mensuel', 'data-go="goals"')}
-        ${menuRow('🐷', 'Épargne &amp; poches', 'Couverture financière et répartition', 'data-go="savings"')}
-      </section></div>
-      <div><div class="group-title">Anticipation</div><section class="card menu">
-        ${menuRow('🎂', 'Anniversaires', `${extra.birthdays.length} enregistré(s)`, 'data-go="birthdays"')}
-        ${menuRow('💳', 'Paiements en plusieurs fois', `${installmentItems().length} en cours`, 'data-go="installments"')}
-        ${menuRow('🗓️', 'Dépenses annuelles', 'Calculées depuis les dépenses récurrentes', 'data-go="annual"')}
-        ${menuRow('🤝', 'Échanges / Remboursements', `${extra.exchanges.filter(x => !x.done).length} en attente`, 'data-go="exchanges"')}
-      </section></div>
-      <div><div class="group-title">Application</div><section class="card menu">
-        ${menuRow('🔔', 'Alertes de dépenses', notificationSettings().enabled ? 'Activées · 1 à 2 jours avant' : 'À activer', 'data-notification-center')}
-        ${menuRow('❓', 'Aide', '', 'data-info="Aide"')}
-        ${menuRow('ℹ️', 'À propos de Budget Orion', 'Version 7.3 — données v' + SCHEMA_VERSION, 'data-info="À propos"')}
-      </section></div>
+    const last=backups[0], record=last?new Date(last.ts):null, h3Status=Hybrid?.status?.();
+    const birth=extra.birthdays.map(b=>({b,n:rmBirthdayDate(b)})).filter(x=>x.n).sort((a,b)=>a.n.date.localeCompare(b.n.date))[0];
+    const release=rmCreditRelease();
+    let checked='Aucune sauvegarde historique enregistrée';
+    if(record&&Number.isFinite(+record))checked='Sauvegarde historique : '+record.toLocaleDateString('fr-FR');
+    if(h3Status?.active)checked='Vérifie ton dernier fichier de sauvegarde';
+    const icon=(id,tone)=>`<span class="rm-icon" data-tone="${tone}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#rm-${id}"></use></svg></span>`;
+    const action=(label,attr)=>`<button type="button" class="rm-sub" ${attr}>${label}</button>`;
+    const tile=(id,tone,name,detail,attrs,others='')=>`<article class="rm-topic" data-rm-topic><button type="button" class="rm-link" ${attrs}>${icon(id,tone)}<span><b>${name}</b><small>${detail}</small></span><span class="rm-chevron" aria-hidden="true">›</span></button>${others?`<details class="rm-extras"><summary>Autres actions</summary><div class="rm-subgroup">${others}</div></details>`:''}</article>`;
+    const section=(title,items)=>`<section class="card rm-family" data-rm-family><h2>${title}</h2>${items.join('')}</section>`;
+    const guide=window.ORION_RC3_RECIPE?'<a class="rm-sub" href="../../start.html">Essayer ORION START sans modifier mon budget</a>':'';
+    const condition=h3Status?.diverged?'Une ancienne version a modifié le budget. Les écritures HYBRID sont suspendues : conserve les deux sauvegardes.':h3Status?.blockReason||'';
+    $('#view').innerHTML=`<div class="stack rm-plus">
+      <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+<symbol id="rm-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></symbol>
+<symbol id="rm-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4m4-4H7a4 4 0 0 0-4 4m4 12-4-4 4-4m-4 4h14a4 4 0 0 0 4-4"/></symbol>
+<symbol id="rm-box" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m3 8 9 6 9-6"/></symbol>
+<symbol id="rm-bank" viewBox="0 0 24 24"><path d="M3 9 12 4l9 5H3Zm3 3v6m6-6v6m6-6v6M3 21h18"/></symbol>
+<symbol id="rm-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 17v-4m5 4V9m5 8V6"/></symbol>
+<symbol id="rm-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="rm-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
+<symbol id="rm-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></symbol>
+<symbol id="rm-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3v.1"/></symbol>
+<symbol id="rm-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8Zm6 10v-7h6v7"/></symbol>
+<symbol id="rm-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+<symbol id="rm-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+<symbol id="rm-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></symbol>
+<symbol id="rm-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="rm-pig" viewBox="0 0 24 24"><path d="M20 10V6l-4 1a9 9 0 0 0-5-1c-4 0-7 2-7 5l-2 1v3h3l1 4h3l1-2h5l1 2h3l1-3 2-1v-4l-2-1Zm-4 0h.1M9 9h4"/></symbol>
+</defs></svg>
+      <section class="card rm-hero"><span>Mon organisation au quotidien</span><h1>Mon espace ORION</h1><div class="rm-hero-state"><span>Sauvegardes</span><strong>${esc(checked)}</strong></div></section>
+      <div class="rm-pair">
+       <button type="button" class="card rm-quick" data-go="birthdays">${icon('calendar','violet')}<small>Prochain anniversaire</small><b>${birth?esc(birth.b.name):'Aucun prévu'}</b>${birth?`<span>${esc(dateLabelLong(birth.n.date))} · ${esc(homeWhenLabel(birth.n.days,true))}</span>`:''}</button>
+       <button type="button" class="card rm-quick" data-go="installments">${icon('bank','gold')}<small>Mensualité bientôt libérée</small><b>${release&&release.state!=='a-confirmer'?eur(release.amount/100)+' / mois':'À confirmer'}</b><span>${release?esc(rc4ReleaseLabel(release)):'Aucune baisse vérifiable dans le journal.'}</span></button>
+      </div>
+      ${condition?`<p class="insight">${esc(condition)}</p>`:''}
+      <label class="rm-search"><span>Rechercher dans Plus</span><input id="rmPlusSearch" type="search" placeholder="Anniversaire, sauvegarde…" autocomplete="off"></label>
+      <p id="rmPlusEmpty" role="status" hidden>Aucune rubrique ne correspond.</p>
+      ${section('Mon organisation',[
+        tile('calendar','violet','Anniversaires et événements','Calendrier, budgets et réserves','data-go="birthdays"',action('Ouvrir le calendrier','data-go="planning"')),
+        tile('repeat','teal','Récurrences et abonnements','Revenus, charges fixes, suspensions','data-open-recurring'),
+        tile('box','blue','Catégories et enveloppes','Limites, dépenses et reconductions','data-envelopes')
+      ])}
+      ${section('Mes engagements',[
+        tile('bank','gold','Crédits et échéanciers','Paiements, remboursements et mensualités','data-go="installments"',action('Échanges / Remboursements','data-go="exchanges"')),
+        tile('chart','rose','Dépenses annuelles','Charges récurrentes et estimation annuelle','data-go="annual"',action('Ma stratégie','data-go="strategy"')+action('Objectifs','data-go="goals"')+action('Épargne & poches','data-go="savings"'))
+      ])}
+      ${section('Mes données',[
+        tile('shield','teal','Sauvegardes et restauration','Sauvegardes historiques, secours et rapprochement','data-go="backups"'),
+        tile('download','blue','Exports de mes données','Fichiers et sauvegardes','data-rm-export'),
+        tile('clock','violet','Historique des actions','Mouvements d’épargne et décisions enregistrées','data-rm-history')
+      ])}
+      ${section('Mes préférences',[
+        tile('bell','gold','Notifications et rappels',notificationSettings().enabled?'Alertes activées':'Réglages des alertes','data-notification-center'),
+        tile('settings','rose','Personnalisation et version','RC5 · '+(Hybrid.role==='secours'?'Secours':'Candidat'),'data-info="À propos"'),
+        tile('help','teal','Guide et ORION START','Aide permanente et premières étapes','data-info="Aide"',action('Bien démarrer / vérifier mon budget','data-setup')+action('Solde de départ du mois','data-opening-balance')+guide)
+      ])}
     </div>`;
+    $('#rmPlusSearch').addEventListener('input',rmPlusFilter);
   }
 
   function renderBackups() {
     setTitle('Sauvegardes', false);
+    const status=Hybrid?.status?.();
+    const btn=(name,attr)=>`<button type="button" class="ghost" ${attr}>${name}</button>`;
+    const hybridTools=window.ORION_HYBRID_APP
+      ? (status?.active?btn('Exporter la sauvegarde compatible','data-h2-backup'):btn('Activer Budget Premium','data-h2-activate'))+
+        btn('Restaurer une sauvegarde compatible','data-h2-restore') : '';
+    const conflictTools=status?.diverged ? btn('Rapprocher les historiques','data-h4-reconcile')+
+        btn('Exporter les données R3 divergentes','data-h3-legacy-archive') : '';
     $('#view').innerHTML = `<div class="stack">
       <div class="sec-head"><button class="link" data-go="plus">‹ Retour</button><button class="link" data-make-backup>＋ Sauvegarder maintenant</button></div>
       <div class="insight">Une sauvegarde automatique est créée avant chaque migration de données et avant chaque restauration ou import. Restaurer un point ne supprime rien : ton état actuel est lui aussi sauvegardé avant.</div>
+      <section class="card rm-tool-card"><h2>Restaurer mes données</h2>${btn('Importer / restaurer un fichier','data-import')}</section>
+      ${hybridTools?`<section class="card rm-tool-card"><h2>Sauvegarde et version de secours</h2>${hybridTools}</section>`:''}
+      ${conflictTools?`<section class="card rm-tool-card"><h2>Historiques divergents</h2>${conflictTools}</section>`:''}
       <section class="card list">${backups.length ? backups.map(b => `<div class="row"><div class="row-main"><b>${esc(b.label)}</b><small>${new Date(b.ts).toLocaleString('fr-FR')} ${b.auto ? '· auto' : '· manuelle'}</small></div><button class="mini-action" data-restore-backup="${b.id}">Restaurer</button><button class="mini-action" data-delete-backup="${b.id}" aria-label="Supprimer ce point de sauvegarde">×</button></div>`).join('') : '<div class="empty">Aucune sauvegarde pour le moment.</div>'}</section>
     </div>`;
   }
 
   function renderBirthdays() {
     setTitle('Anniversaires', false);
-    const arr = extra.birthdays.map((b, i) => ({ b, i, n: birthdayNext(b) })).sort((a, b) => (a.n?.days ?? 9999) - (b.n?.days ?? 9999));
-    const sum = arr.reduce((s, x) => s + num(x.b.budget), 0);
-    $('#view').innerHTML = `<div class="stack"><div class="sec-head"><button class="link" data-go="plus">‹ Retour</button><button class="link" data-open-birthday>＋</button></div>
-      <section class="card list">${arr.length ? arr.map(x => `<div class="row clickable" data-edit-birthday="${x.i}"><div class="ico">🎂</div><div class="row-main"><b>${esc(x.b.name)}</b><small>${x.b.birthDate ? dateLabelLong(x.b.birthDate) : ''} · ${x.n?.age ?? '—'} ans</small><small style="color:var(--red);display:block">${x.n?.days === 0 ? 'Aujourd’hui' : (x.n?.days ?? '—') + ' jours restants'}</small></div><b class="neg">${eur(x.b.budget)}</b></div>`).join('') : '<div class="empty">Aucun anniversaire. Appuie sur + pour en ajouter.</div>'}</section>
-      <section class="detail-total pink"><small>Total à prévoir</small><h2 style="margin:4px 0">${eur(sum)}</h2></section></div>`;
+    const arr=extra.birthdays.map((b,i)=>({b,i,n:rmBirthdayDate(b)}))
+      .sort((a,b)=>(a.n?.days ?? Infinity)-(b.n?.days ?? Infinity));
+    const groups = new Map();
+    for (const item of arr) {
+      const k = item.n?.date.slice(0,7) || '';
+      if (!groups.has(k)) groups.set(k,[]);
+      groups.get(k).push(item);
+    }
+    const next = arr.find(x => x.n?.date);
+    const row = ({b,i,n}) => {
+      const when = n?.days === 0 ? 'Aujourd’hui' : n?.days === 1 ? 'Demain' :
+        Number.isFinite(n?.days) ? `Dans ${n.days} jours` : 'Date à confirmer';
+      const ref=a33BirthdayReference(i);
+      const canRead=ref&&!ref.uncertain&&!ref.paid&&n?.date===ref.date&&hybridProjection;
+      const res=canRead?h4AllocatedRows.filter(r=>r.kind==='birthday'&&r.targetId===b.id&&r.date===n.date).reduce((sum,r)=>sum+r.cents,0):null;
+      const evidence=Number.isSafeInteger(res)&&res>=0&&res<=ref?.total;
+      return `<div class="rm-person"><button class="row ghost a31-birthday-row" data-edit-birthday="${i}"><span class="ico">${esc(b.emoji || '🎂')}</span>
+        <span class="row-main"><b>${esc(b.name)}</b><small>${n?.date ? esc(dateLabelLong(n.date))+' · '+n.age+' ans · ' : ''}${when}</small></span></button>
+        <div class="rm-birthday-totals"><span><small>Budget</small><b>${num(b.budget)>0?eur(b.budget):'Non renseigné'}</b></span>
+        <span><small>Réservé</small><b>${evidence?eur(res/100):'Non vérifié'}</b></span>
+        <span><small>À prévoir</small><b>${ref?.paid?'Déjà réglé':evidence?eur((ref.total-res)/100):'À confirmer'}</b></span></div></div>`;
+    };
+    $('#view').innerHTML = `<div class="stack a31-birthdays">
+      <div class="sec-head"><button class="link" data-go="plus">‹ Retour</button><button class="link" data-open-birthday>＋ Ajouter</button></div>
+      ${next ? `<section class="card"><h2>Prochain anniversaire</h2>${row(next)}${num(next.b.budget)>0 ? `<button class="link" data-a33-birthday-reserve="${next.i}">Calculer ce qu’il reste à mettre de côté</button>` : ''}</section>` : ''}
+      ${arr.length ? [...groups].map(([k,items])=>`<section class="card"><h2>${k ? ML[+k.slice(5)-1]+' '+k.slice(0,4) : 'Date non renseignée'}</h2>${items.map(row).join('')}</section>`).join('') :
+        '<section class="card empty">Aucun anniversaire. Appuie sur Ajouter pour commencer.</section>'}
+      <section class="card"><h2>Budgets cadeaux prévus</h2><b>${eur(arr.reduce((c,x)=>c+Core.cents(x.b.budget),0)/100)}</b>
+        <small> Total brut des budgets renseignés. Seule la somme que tu confirmes comme réservée entre dans la simulation.</small><br><button class="link" data-notification-center>Notifications et rappels ›</button></section>
+      </div>`;
+  }
+
+  // L’affectation reste hypothétique : A3 ne porte pas de lien poche / occurrence.
+  function a33BirthdayReference(index) {
+    const b = extra.birthdays[index];
+    if (!b?.id || extra.birthdays.filter(x => x.id === b.id).length !== 1 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(b.birthDate || '') ||
+        !Number.isFinite(Date.parse(b.birthDate)) || new Date(b.birthDate).toISOString().slice(0,10)!==b.birthDate) return null;
+    const year = +today().slice(0,4);
+    let date = birthdayOccurrenceForYear(b,year);
+    if(date < today()) date=birthdayOccurrenceForYear(b,year+1);
+    const total=Core.cents(b.budget);
+    if(!Number.isSafeInteger(total) || total<=0) return null;
+    const rows=Object.values(budget.monthlyData).flatMap(m => m.expenses || [])
+      .filter(x => x.sourceType==='birthday' &&
+        x.sourceEventId===b.id && x.sourceOccurrenceDate===date);
+    if(rows.length > 1 || rows.some(x => !x.autoEventExpense || Core.cents(x.amount)!==total || x.dueDate!==date))
+      return {b,date,total,uncertain:true};
+    return {b,date,total,paid:rows[0]?.paid===true};
+  }
+
+  function a33BirthdayReserve(index) {
+    const x = a33BirthdayReference(index);
+    if(!x || x.uncertain) return openSheet('Réserve d’anniversaire','<p>Budget ou paiement à confirmer. Impossible d’estimer le reste sans une occurrence fiable.</p>');
+    if(x.paid) return openSheet('Réserve d’anniversaire','<p>La dépense liée à cette date est déjà marquée payée. Aucune réserve supplémentaire calculée.</p>');
+    const pockets=extra.pockets.map((p,i)=>({p,i})).filter(({p})=>p.id &&
+      extra.pockets.filter(q=>q.id===p.id).length===1 && Number.isSafeInteger(Core.cents(p.balance)) && Core.cents(p.balance)>0);
+    openSheet('Réserve d’anniversaire',`<form class="form" id="a33BirthdayReserve">
+      <input type="hidden" name="birthdayIndex" value="${index}">
+      <p><b>${esc(x.b.name)}</b> · ${dateLabelLong(x.date)} · Budget prévu : <b>${eur(x.total/100)}</b></p>
+      <label>Poche<select name="pocketChoice" required><option value="">Choisir une poche</option>
+      ${pockets.map(({p,i})=>`<option value="${i}">${esc(p.name)} (${eur(p.balance)})</option>`).join('')}</select></label>
+      <label>Montant réellement réservé pour cet anniversaire (€)<input type="number" step="0.01" min="0" inputmode="decimal" name="reserveAmount" required></label>
+      <small>N’inclus pas l’argent déjà réservé à un autre projet. Rien ne sera déplacé ni mémorisé.</small>
+      <button class="action">Calculer</button><output id="a33BirthdayResult" aria-live="polite"></output></form>`);
+  }
+
+  function a33BirthdayPreview(fd) {
+    const result=$('#a33BirthdayResult');
+    if(!result) return;
+    result.textContent='';
+    const id=fd.get('birthdayIndex'), selected=fd.get('pocketChoice'), raw=fd.get('reserveAmount');
+    const x=/^\d+$/.test(id || '') ? a33BirthdayReference(+id) : null;
+    const p=/^\d+$/.test(selected || '') ? extra.pockets[+selected] : null;
+    const reserve=Core.cents(raw);
+    if(!x || x.uncertain || x.paid || !p?.id || extra.pockets.filter(q=>q.id===p.id).length!==1 ||
+      !/^\d+(?:\.\d{1,2})?$/.test(raw || '') || !Number.isSafeInteger(reserve) || !Number.isSafeInteger(Core.cents(p.balance)) ||
+      reserve<0 || reserve>x.total || reserve>Core.cents(p.balance)) {
+      result.textContent='Calcul impossible. Vérifie le budget, le montant réservé et le solde de la poche.';
+      return;
+    }
+    result.textContent=`Reste à mettre de côté pour le ${dateLabelLong(x.date)} : ${eur((x.total-reserve)/100)}. Simulation uniquement.`;
+  }
+
+  // Détail en lecture seule. La date d’une échéance ne constitue jamais une preuve de paiement.
+  function a31InstallmentDetail(t) {
+    const v=creditMap.get(t.id);
+    if(v){
+      const next=v.commitments.find(x=>x.remainingCents>0);
+      return {t,paid:v.netMovementCents,remaining:v.totalCents,paidCount:v.commitments.filter(x=>x.remainingCents===0).length,
+        total:v.scheduled.length,next:next?.date||'',last:v.scheduled.at(-1).date,uncertain:false,done:v.totalCents===0,
+        items:v.commitments.map(x=>({date:x.date,amount:x.remainingCents,confirmed:true,paid:x.remainingCents===0})),credit:v};
+    }
+    const start=String(t.startDate||'').slice(0,7), count=num(t.installments);
+    const step=t.freq==='everyN'?Math.max(1,num(t.interval)||1):1;
+    const valid=/^\d{4}-(0[1-9]|1[0-2])$/.test(start)&&Number.isInteger(count)&&count>0&&count<=1200&&Number.isInteger(step)&&step<=1200&&step*count<=12000;
+    let paid=0, remaining=0, paidCount=0, total=0, next='', last='', uncertain=!valid;
+    const items=[], covered=new Set();
+    if (valid) for(let i=0;i<count;i++) {
+      const k=monthKeyAdd(start,step*i);
+      covered.add(k);
+      const rows=(budget.monthlyData[k]?.expenses||[]).filter(r=>r.templateId===t.id);
+      if (rows.length>1) {uncertain=true;continue;}
+      const due=occurrenceIndex(t,k)!=null;
+      if(!due) { if(rows.length) uncertain=true; else continue; }
+      const r=rows[0], ov=t.overrides?.[k];
+      const day=Math.max(1,Math.min(num(ov?.dueDay??t.dueDay)||1,lastDayOfMonth(+k.slice(0,4),+k.slice(5,7)-1)));
+      const fallback=k+'-'+p2(day);
+      const date=typeof r?.dueDate==='string' && /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate)?r.dueDate:fallback;
+      const scheduledRaw=ov?.amount??t.amount, amountRaw=r ? r.amount : scheduledRaw;
+      const money=value=>/^[0-9]+(?:\.[0-9]{1,2})?$/.test(String(value??''));
+      if(!money(scheduledRaw)||!money(amountRaw)) {uncertain=true;continue;}
+      const scheduled=Core.cents(scheduledRaw), amount=Core.cents(amountRaw);
+      if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(scheduled)||amount<0||scheduled<0) {uncertain=true;continue;}
+      if(date.slice(0,7)!==k || !Number.isFinite(Date.parse(date)) ||
+          new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date || amount!==scheduled) uncertain=true;
+      total++;
+      if(!last||date>last)last=date;
+      if(r?.paid===true) {
+        paid+=amount; paidCount++;
+        // Pas de représentation historique fiable du solde d’un règlement partiel en dehors d’une opération distincte.
+
+      } else {
+        remaining+=amount;
+        if(!next||date<next)next=date;
+      }
+      items.push({date,amount,paid:r?.paid===true,confirmed:!!r});
+    }
+    if (Object.entries(budget.monthlyData).some(([k,m])=>!covered.has(k)&&(m?.expenses||[]).some(r=>r.templateId===t.id))) uncertain=true;
+    if ((budget.recurringTemplates||[]).filter(r=>r.id===t.id).length!==1 ||
+        !Number.isSafeInteger(paid)||!Number.isSafeInteger(remaining)) uncertain=true;
+    const done=!uncertain&&total>0&&paidCount===total;
+    return {t,paid,remaining,paidCount,total,next,last,uncertain,done,items};
+  }
+
+  // Effet de la fin de CET échéancier, pas une mesure de la trésorerie disponible.
+  function a31InstallmentRelease(x) {
+    if(x.credit){
+      const r=releasePlan?.releases.find(y=>y.creditId===x.t.id);
+      if(!r)return '<p>Aucun montant mensuel régulier vérifiable pour ce crédit.</p>';
+      return `<p data-rc4-release-state="${r.state}">${esc(rc4ReleaseLabel(r))}${r.state==='a-confirmer'?'':' : '+eur(r.amount/100)+'/mois'}. Aucun revenu ni versement créé.</p>`;
+    }
+    if(x.uncertain || !(x.t.freq==='monthly' || (x.t.freq==='everyN' && num(x.t.interval)===1)) || x.total!==num(x.t.installments) ||
+       !x.last || x.items.at(-1)?.date!==x.last || !(x.items.at(-1).amount>0)) return '';
+    const month=monthKeyAdd(x.last.slice(0,7),1);
+    const label=new Date(month+'-01T12:00:00').toLocaleDateString('fr-FR',{month:'long',year:'numeric'});
+    const amount=eur(x.items.at(-1).amount/100);
+    const reached=today().slice(0,7)>=month;
+    if(reached && !x.done) return '<p>La baisse attendue reste à vérifier : des échéances ne sont pas confirmées comme réglées.</p>';
+    if(reached && x.done) return `<details><summary>${amount} de charge en moins à partir de ${esc(label)}</summary><p>Toutes les échéances de ce dossier sont marquées réglées. Vérifie ton solde et tes autres obligations avant de choisir de renforcer une réserve ou un objectif. Aucun versement n’est effectué.</p></details>`;
+    return `<details><summary>Baisse prévue : ${amount} en ${esc(label)}</summary><p>Par rapport au dernier mois de cet échéancier. Cette baisse suppose que les échéances sont réglées selon le plan, et ne constitue pas de l’argent disponible aujourd’hui.</p></details>`;
+  }
+
+  function rcCreditSheet(t){
+    const c=creditMap.get(t.id);
+    if(!hybridProjection)return;
+    const ledger=c?.journal||[];
+    const lines=ledger.map(e=>`<li>${esc(e.date)} · ${e.kind==='payment'?'Paiement '+eur(e.cashCents/100):'Contrepassation'} · ${esc(e.bankRef)}</li>`).join('');
+    const control=c?`<p>Réglé net : <b>${eur(c.netMovementCents/100)}</b> · Reste : <b>${eur(c.totalCents/100)}</b></p>
+      <p>Intérêts inclus dans les échéances réglées : ${eur(c.interestCents/100)}. Frais débités en plus : ${eur(c.feeCents/100)}.</p>
+      <details class="card"><summary>Mouvements et références</summary><ul>${lines||'<li>Aucun mouvement.</li>'}</ul></details>
+      ${c.totalCents>0?`<form class="form" id="rc2CreditPay" data-credit="${esc(t.id)}">
+        <label>Nature<select name="mode"><option value="ordinary">Paiement ou acompte</option><option value="early">Remboursement anticipé intégral</option></select></label>
+        <label>Date du débit<input name="date" type="date" max="${today()}" value="${today()}" required></label>
+        <label>Total effectivement débité (€)<input name="cash" type="number" step="0.01" min="0.01" required></label>
+        <label>Frais débités en plus (€)<input name="fees" type="number" step="0.01" min="0" required placeholder="0 seulement si confirmé"></label>
+        <label>Intérêts inclus dans l’imputation (€)<input name="interest" type="number" step="0.01" min="0" required placeholder="0 seulement si confirmé"></label>
+        ${c.commitments.filter(d=>d.remainingCents>0).map(d=>`<label>${esc(d.date)} · reste ${eur(d.remainingCents/100)}<input name="alloc:${esc(d.dueId)}" type="number" min="0" max="${d.remainingCents/100}" step="0.01" placeholder="Non imputé"></label>`).join('')}
+        <label>Référence du débit<input name="bank" required maxlength="80"></label><label>Justificatif du prêteur<input name="lender" required maxlength="80"></label>
+        <label><input name="confirmed" type="checkbox" required> Débit rapproché, non déjà saisi, imputation confirmée.</label>
+        <button class="action">Confirmer le mouvement</button></form>`:''}
+      ${ledger.some(x=>x.kind==='payment'&&!ledger.some(y=>y.kind==='reversal'&&y.of===x.id))?`<details class="card"><summary>Contrepasser un débit annulé</summary>
+       <form class="form" id="rc2CreditReverse" data-credit="${esc(t.id)}"><label>Paiement d’origine<select name="of">${ledger.filter(x=>x.kind==='payment'&&!ledger.some(y=>y.kind==='reversal'&&y.of===x.id)).map(x=>`<option value="${esc(x.id)}">${esc(x.bankRef)} · ${eur(x.cashCents/100)}</option>`).join('')}</select></label>
+       <label>Date du retour des fonds<input name="date" type="date" max="${today()}" value="${today()}" required></label>
+       <label>Référence du crédit bancaire<input name="bank" required maxlength="80"></label><label>Justificatif du prêteur<input name="lender" required maxlength="80"></label><button class="action">Confirmer la contrepassation</button></form></details>`:''}`
+      :'<p>Raccordement réservé aux échéanciers réguliers dont aucune échéance n’est passée ni réglée. Un historique ambigu reste intact.</p><button class="action" data-rc2-register>Confirmer le raccordement</button>';
+    openSheet('Échéancier · '+t.name,`<section class="stack" id="rc2Credit" data-credit="${esc(t.id)}">${control}${rc4ReleaseForm(t.id)}</section>`);
+  }
+
+  function a31RepaymentSheet(t) {
+    const view=a31InstallmentDetail(t);
+    if(view.uncertain || view.remaining<=0) {
+      openSheet('Remboursement anticipé', '<p>Simulation indisponible : le reste à payer n’est pas confirmé par les échéances. Vérifie le contrat et les opérations.</p>');
+      return;
+    }
+    openSheet('Simuler un remboursement anticipé', `<form class="form" id="a31RepaymentForm" data-template="${esc(t.id)}">
+      <p>Reste prévu dans ORION : <b>${eur(view.remaining/100)}</b>. Ce total n’est pas un décompte du prêteur.</p>
+      <label>Montant imputé au reste (€)<input type="number" name="amount" inputmode="decimal" min="0.01" step="0.01" max="${view.remaining/100}" required></label>
+      <label>Frais confirmés (€)<input type="number" name="fees" inputmode="decimal" min="0" step="0.01" placeholder="Laisser vide si inconnus"></label>
+      <button class="action">Calculer la simulation</button>
+      <div id="a31RepaymentResult" aria-live="polite"></div>
+      <small>Comparaison indicative si le prêteur impute le montant intégralement sur le reste. Aucun recalcul de taux, de mensualités ou de date de fin. Aucune opération enregistrée.</small>
+    </form>`);
+  }
+
+  function a31RepaymentPreview(form, fd) {
+    const out=$('#a31RepaymentResult');
+    const matches=(budget.recurringTemplates||[]).filter(t=>t.id===form.dataset.template && t.kind==='expense' && num(t.installments)>0);
+    const current=matches.length===1 ? a31InstallmentDetail(matches[0]) : null;
+    const known=key=>{ const raw=String(fd.get(key)??''); return /^\d+(?:\.\d{1,2})?$/.test(raw) && Number.isSafeInteger(Core.cents(raw)) ? Core.cents(raw) : null; };
+    const amount=known('amount'), fees=known('fees');
+    if(!current || current.uncertain || amount==null || amount<=0 || amount>current.remaining || (fd.get('fees')!=='' && (fees==null || fees<0)) || (fees!=null && !Number.isSafeInteger(amount+fees))) {
+      out.textContent='Simulation indisponible : vérifie les montants et le reste à payer.';
+      return;
+    }
+    out.innerHTML=`<dl><dt>Reste après imputation, à titre indicatif</dt><dd>${eur((current.remaining-amount)/100)}</dd>
+      <dt>Sortie immédiate estimée</dt><dd>${fees==null?'À confirmer : frais inconnus':eur((amount+fees)/100)}</dd></dl>`;
+  }
+
+  let rmCreditView='ongoing';
+  function rmCreditProjection(arr){
+    if(!arr.length)return '<section class="card empty">Aucun échéancier à projeter.</section>';
+    if(arr.some(x=>x.uncertain))return '<section class="card"><h2>Projection des mensualités</h2><p>Projection complète indisponible : au moins un échéancier est à confirmer.</p></section>';
+    const now=actualMonthKey(), months=Array.from({length:12},(_,i)=>monthKeyAdd(now,i));
+    const plot=months.map(k=>arr.reduce((sum,x)=>sum+x.items.filter(d=>!d.paid&&d.date.slice(0,7)===k).reduce((a,d)=>a+d.amount,0),0));
+    if(plot.some(n=>!Number.isSafeInteger(n)||n<0))return '<section class="card"><h2>Projection des mensualités</h2><p>Calcul indisponible.</p></section>';
+    const max=Math.max(...plot,1), pts=plot.map((v,i)=>[25+i*24,108-v/max*87]);
+    const status=arr.some(x=>x.items.some(d=>!d.paid&&d.date.slice(0,7)<now));
+    return `<section class="card"><h2>Projection des mensualités</h2>
+      <p>Échéances non réglées par mois sur les 12 prochains mois. Ce graphique n’est pas une mesure de l’argent disponible.</p>
+      ${status?'<p>Des échéances antérieures restent impayées. Elles ne sont pas déplacées artificiellement dans le graphique.</p>':''}
+      <svg class="rm-credit-plot" role="img" aria-label="Échéances restantes sur 12 mois, détail ci-dessous" viewBox="0 0 312 132">
+       <path d="M20 23H294M20 66H294M20 108H294" fill="none" stroke="#cbdcd1"/>
+       <polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#096348" stroke-width="2.5"/>
+       ${pts.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="2.6" fill="#096348"/>`).join('')}
+       ${[0,3,6,9,11].map(i=>`<text x="${pts[i][0]}" y="123" text-anchor="middle" font-size="8" fill="#52675d">${esc(ML[+months[i].slice(5)-1].slice(0,3))}</text>`).join('')}
+      </svg><details><summary>Montants par mois</summary>${months.map((k,i)=>`<div class="row"><span>${esc(rmMonthLabel(k))}</span><b>${eur(plot[i]/100)}</b></div>`).join('')}</details></section>`;
   }
 
   function renderInstallments() {
     setTitle('Paiements en plusieurs fois', false);
-    const arr = installmentItems(); const sum = arr.reduce((s, x) => s + x.remainingAmount, 0);
-    $('#view').innerHTML = `<div class="stack"><div class="sec-head"><button class="link" data-go="plus">‹ Retour</button><button class="link" data-add-tx-install>＋</button></div>
-      <section class="detail-total orange"><small>Total restant dû</small><h2 style="margin:4px 0">${eur(sum)}</h2><small>${arr.reduce((s, x) => s + x.remainingCount, 0)} échéances à venir</small></section>
-      <section class="card list">${arr.length ? arr.map(x => `<div class="row"><div class="ico">▣</div><div class="row-main"><b>${esc(x.name)}</b><small>${eur(x.amount)} / mois · Restant : ${x.remainingCount} / ${x.installments}</small></div><b class="neg">-${eur(x.amount)}</b></div>`).join('') : '<div class="empty">Aucun paiement fractionné. Crée-le depuis une dépense avec « Échéancier ».</div>'}</section></div>`;
+    const arr=(budget.recurringTemplates||[]).filter(t=>t.kind==='expense'&&num(t.installments)>0).map(a31InstallmentDetail);
+    const sum=arr.reduce((s,x)=>s+x.remaining,0), certain=arr.every(x=>!x.uncertain);
+    const cards=items=>items.map(x=>`<section class="card a31-installment">
+      <h2>${esc(x.t.name)}</h2>
+      <div class="row"><span>Payé confirmé <b>${eur(x.paid/100)}</b></span><span>${x.uncertain?'Reste à confirmer':'Reste prévu : '+eur(x.remaining/100)}</span></div>
+      ${x.total&&!x.uncertain?`<progress max="${x.total}" value="${x.paidCount}" aria-label="Échéances réglées pour ${esc(x.t.name)}"></progress><small>${x.paidCount} / ${x.total} réglées</small>`:''}
+      ${x.next?`<p>Première échéance non réglée : ${esc(dateLabelLong(x.next))}</p>`:''}
+      ${x.last && !x.uncertain?`<small>Fin prévue : ${esc(dateLabelLong(x.last))}</small>`:''}
+      ${x.uncertain?'<p>Montants ou lignes non concordants. Vérifie le contrat et les opérations avant de conclure.</p>':''}
+      ${!x.done ? `<button type="button" class="link" data-a31-repayment="${esc(x.t.id)}">${x.uncertain?'Conditions de simulation':'Simuler un remboursement'}</button>` : ''}
+      ${hybridProjection?`<button class="ghost" data-rc2-credit="${esc(x.t.id)}">${x.credit?'Journal des paiements':'Vérifier et raccorder cet échéancier'}</button>`:''}
+      ${a31InstallmentRelease(x)}
+      <details><summary>Détail des échéances</summary>${x.items.map(i=>`<div class="row"><span>${esc(dateLabelLong(i.date))}</span><b>${eur(i.amount/100)}</b><span>${i.paid?'Payée':i.confirmed?'Non réglée':'Prévue'}</span></div>`).join('') || '<p>Aucune échéance vérifiable.</p>'}</details>
+    </section>`).join('');
+    const ongoing=arr.filter(x=>!x.done), done=arr.filter(x=>x.done);
+    $('#view').innerHTML = `<div class="stack a31-installments"><div class="sec-head"><button class="link" data-go="plus">‹ Retour</button><button class="link" data-add-tx-install>＋ Ajouter</button></div>
+      <section class="detail-total a31-installment-hero"><small>Reste à payer</small><h2>${certain?eur(sum/100):'À confirmer'}</h2><small>${ongoing.length} en cours ou à vérifier</small></section>
+      <nav class="rm-credit-tabs" aria-label="Vues des échéanciers">${[['ongoing','En cours'],['done','Terminés'],['projection','Projection']].map(([id,title])=>`<button type="button" data-rm-credit-view="${id}" aria-pressed="${id===rmCreditView}">${title}</button>`).join('')}</nav>
+      ${rmCreditView==='projection'?rmCreditProjection(arr):rmCreditView==='done'?(cards(done)||'<section class="card empty">Aucun échéancier terminé vérifié.</section>'):(cards(ongoing)||'<section class="card empty">Aucun échéancier en cours.</section>')}</div>`;
   }
 
+  let rmAnnualYear=null;
+  function rmAnnualCompared(){
+    const [nowY,nowM]=actualMonthKey().split('-').map(Number), y=rmAnnualYear ?? nowY;
+    const known=Object.keys(budget.monthlyData||{}).filter(k=>/^\d{4}-(0[1-9]|1[0-2])$/.test(k)&&k<actualMonthKey()).map(k=>+k.slice(0,4));
+    const years=[...new Set([nowY,...known])].filter(n=>n<=nowY).sort((a,b)=>b-a);
+    const pairs=Array.from({length:y===nowY?nowM-1:12},(_,i)=>i+1).map(m=>{
+      const current=y+'-'+p2(m),prev=(y-1)+'-'+p2(m);
+      // Une pièce de preuve de paiement du mois est nécessaire des deux côtés. Un mois vide n'est pas zéro.
+      const documented=k=>budget.monthlyData[k]?.expenses?.some(r=>r?.paid===true);
+      if(!documented(current)||!documented(prev))return null;
+      return {m,cur:Core.cents(anMonthAgg(current).expense),prev:Core.cents(anMonthAgg(prev).expense)};
+    }).filter(Boolean);
+    const controls=`<label>Année de référence <select data-rm-annual-year>${years.map(n=>`<option ${n===y?'selected':''}>${n}</option>`).join('')}</select></label>`;
+    if(!pairs.length)return `<section class="card"><h2>Dépenses réglées · comparaison</h2>${controls}<p>Aucun mois clôturé avec des paiements renseignés des deux côtés. Les mois absents ne sont pas comptés à zéro.</p></section>`;
+    const top=Math.max(1,...pairs.flatMap(x=>[Math.abs(x.cur),Math.abs(x.prev)])), step=280/pairs.length;
+    const sum=key=>pairs.reduce((z,m)=>z+m[key],0);
+    if(![sum('cur'),sum('prev'),...pairs.flatMap(x=>[x.cur,x.prev])].every(Number.isSafeInteger))
+      return `<section class="card"><h2>Dépenses réglées · comparaison</h2>${controls}<p>Calcul impossible : montants hors limites.</p></section>`;
+    return `<section class="card"><h2>Dépenses réglées · comparaison</h2>${controls}
+      <p>${pairs.length} mois présents sur les deux périodes. Sommes des paiements renseignés, pas des années complètes.</p>
+      <div class="rm-pair"><span><b>${eur(sum('cur')/100)}</b> · ${y}</span><span><b>${eur(sum('prev')/100)}</b> · ${y-1}</span></div>
+      <svg class="rm-credit-plot" role="img" aria-label="Comparaison des paiements renseignés par mois, détail ci-dessous" viewBox="0 0 306 134"><path d="M12 66H294" stroke="#d4e3d8"/>
+      ${pairs.map((x,i)=>`<text x="${18+i*step+step*.31}" y="128" text-anchor="middle" font-size="8" fill="#52675d">${esc(ML[x.m-1].slice(0,3))}</text>`+[x.prev,x.cur].map((n,j)=>{
+        const height=Math.abs(n)*48/top;return `<rect x="${18+i*step+j*step*.28}" y="${n>=0?66-height:66}" width="${step*.22}" height="${height}" rx="2" fill="${j?'#096348':'#81af9c'}"/>`;
+      }).join('')).join('')}</svg>
+      <details><summary>Montants par mois</summary>${pairs.map(p=>`<div class="row"><span>${esc(ML[p.m-1])}</span><b>${y}: ${eur(p.cur/100)} · ${y-1}: ${eur(p.prev/100)}</b></div>`).join('')}</details></section>`;
+  }
   function renderAnnual() {
     setTitle('Dépenses annuelles', false);
     const arr = annualItems(); const sum = arr.reduce((s, x) => s + x.annual, 0);
     $('#view').innerHTML = `<div class="stack"><div class="sec-head"><button class="link" data-go="analysis">‹ Analyse</button></div>
       <section class="card"><div class="insight">Ces montants sont calculés automatiquement depuis tes dépenses récurrentes. Rien à saisir deux fois.</div></section>
       <section class="card list">${arr.length ? arr.map(x => `<div class="row"><div class="ico">🗓️</div><div class="row-main"><b>${esc(x.name)}</b><small>${eur(x.monthly)} / mois</small></div><b style="color:var(--blue)">${eur(x.annual)} / an</b></div>`).join('') : '<div class="empty">Aucune dépense récurrente détectée.</div>'}</section>
-      <section class="detail-total blue"><small>Total annuel récurrent</small><h2 style="margin:4px 0">${eur(sum)}</h2><small>soit ${eur(sum / 12)} / mois en moyenne</small></section></div>`;
+      <section class="detail-total blue"><small>Total annuel récurrent</small><h2 style="margin:4px 0">${eur(sum)}</h2><small>soit ${eur(sum / 12)} / mois en moyenne</small></section>${rmAnnualCompared()}</div>`;
   }
 
   function renderExchanges() {
@@ -2876,6 +4191,7 @@
   function txForm(type = 'expense', idx = '', install = false) {
     const r = idx === '' ? {} : monthObj()[type === 'income' ? 'income' : 'expenses'][+idx] || {};
     const tpl = r.templateId ? (budget.recurringTemplates || []).find(t => t.id === r.templateId) : null;
+    if(r.creditProjection&&tpl)return rcCreditSheet(tpl);
     const recur = install ? 'installments' : tpl?.installments ? 'installments' : tpl ? (num(tpl.interval) === 1 ? 'monthly' : num(tpl.interval) === 3 ? 'quarterly' : num(tpl.interval) === 6 ? 'semiannual' : num(tpl.interval) === 12 ? 'annual' : 'custom') : 'once';
     const draftIcons = [['🛒','Courses'],['🏠','Maison'],['🚗','Transport'],['🍽️','Repas'],['💚','Mon repère'],['✨','Étoile']];
     const currentManual = r.customEmoji || tpl?.customEmoji || '';
@@ -2885,7 +4201,7 @@
       <label>Libellé<input name="name" id="txName" required value="${esc(r.name || '')}" autocomplete="off"></label>
       <div class="brand-hint orion-master-brand-hint" data-master-icon-hint role="status" hidden><span data-master-icon-preview aria-hidden="true"></span><span data-master-icon-note></span></div>
       <div class="two"><label>Montant (€)<input type="number" min="0" step="0.01" name="amount" required value="${num(r.amount) || ''}"></label><label>Date prévue<input type="date" name="date" value="${r.dueDate || iso(year,month,Math.min(new Date().getDate(),lastDayOfMonth(year,month)))}"></label></div>
-      <label>Catégorie<select name="cat">${(typeof r.cat === 'string' && r.cat && !Object.hasOwn(CATS,r.cat) ? [r.cat,...Object.keys(CATS)] : Object.keys(CATS)).map(k => `<option value="${esc(k)}" ${(r.cat || 'autres') === k ? 'selected' : ''}>${esc(Object.hasOwn(CATS,k)?CATS[k]:k)}</option>`).join('')}</select></label>
+      <label>Catégorie<select name="cat">${(typeof r.cat === 'string' && r.cat && !Object.hasOwn(CATS,r.cat) ? [r.cat,...Object.keys(CATS)] : Object.keys(CATS)).filter(k=>!hybridProjection||k===r.cat||RcRules.selectable(k,extra)).map(k => `<option value="${esc(k)}" ${(r.cat || 'autres') === k ? 'selected' : ''}>${esc(Object.hasOwn(CATS,k)?CATS[k]:k)}</option>`).join('')}</select></label>
       <button class="ghost orion-master-apply-category" type="button" data-master-category-suggest hidden></button>
       <label data-master-manual-field>Icône de cette opération<select name="masterManualIcon" data-master-manual-icon><option value="">${currentManual?'Conserver mon icône':'Icône automatique'}</option>${draftIcons.map(([icon,label])=>`<option value="${esc(icon)}">${esc(icon)} · ${esc(label)}</option>`).join('')}</select></label>
       <label>Récurrence<select name="recur">
@@ -3046,15 +4362,148 @@
     openSheet('Solde au début du mois', `<form class="form" id="openingForm"><p>Saisis le solde au premier jour de ${ML[month].toLowerCase()} ${year}, avant les opérations du mois. Ne saisis pas le solde d’aujourd’hui si ces opérations sont déjà dans Orion.</p><label>Solde de départ (€)<input name="amount" type="number" step="0.01" required value="${num(m.meta?.openingBalance)}"></label>${prev?`<button type="button" class="ghost" data-carry-balance="${totals(prev).current}">Reprendre ${eur(totals(prev).current)} du mois précédent</button><small>Valeur calculée depuis les opérations saisies. Vérifie-la sur ton relevé.</small>`:''}<button class="action">Enregistrer le solde de départ</button></form>`);
   }
   function envelopesSheet() {
-    const m=monthObj(),limits=m.meta?.categoryBudgets||{},spent=catTotals(m,true),planned=catTotals(m,false);
-    openSheet('Catégories et enveloppes du mois', `<form class="form" id="envelopesForm"><p>Fixe une limite par catégorie pour ${ML[month].toLowerCase()}. Le restant tient compte de toutes les dépenses saisies, prévues et réglées. Ces enveloppes ne déplacent pas ton argent.</p>${Object.entries(CATS).map(([id,name])=>`<label>${esc(name)}<input type="number" min="0" step="0.01" name="${esc(id)}" value="${limits[id]??''}" placeholder="Pas de limite"></label><small>Réglé : ${eur(spent[id]||0)} · Total prévu : ${eur(planned[id]||0)}${limits[id]!=null?' · Restant : '+eur(limits[id]-(planned[id]||0)):''}</small>`).join('')}<button class="action">Enregistrer mes enveloppes</button></form><button class="ghost" data-add-category>Ajouter une catégorie</button>`);
+    // Une répartition consultée ne doit rien générer ni enregistrer.
+    const m=projectMonth(key()),limits=hybridProjection?RcRules.limits({budget,extra},key()):budget.monthlyData[key()]?.meta?.categoryBudgets||{};
+    const manualLimits=budget.monthlyData[key()]?.meta?.categoryBudgets||{};
+    const spent=catTotals(m,true),planned=catTotals(m,false);
+    const cards=Object.entries(CATS).filter(([id])=>!hybridProjection||RcRules.selectable(id,extra)||Object.hasOwn(limits,id)||id in spent||id in planned).map(([id,name])=>{
+      const paid=Core.cents(spent[id]), total=Core.cents(planned[id]), pending=total-paid;
+      const has=Object.hasOwn(limits,id), limit=has?Core.cents(limits[id]):null;
+      const margin=limit===null?null:limit-total;
+      return `<section class="card a31-envelope"><label>${esc(name)}<input type="number" min="0" step="0.01" name="${esc(id)}" value="${hybridProjection?(Object.hasOwn(manualLimits,id)?manualLimits[id]:''):(has?limit/100:'')}" placeholder="${has&&hybridProjection&&!Object.hasOwn(manualLimits,id)?'Reconduite : '+esc(eur(limit/100)):'Pas de limite'}" ${hybridProjection&&!RcRules.selectable(id,extra)?'disabled':''}></label>
+        <div class="row"><span>Payé <b>${eur(paid/100)}</b></span><span>À payer <b>${eur(pending/100)}</b></span></div>
+        ${limit>0?`<progress max="${limit}" value="${Math.max(0,Math.min(limit,total))}" aria-label="Limite utilisée ou prévue pour ${esc(name)}"></progress>`:''}
+        ${margin===null?'<small>Aucune limite fixée</small>':margin>=0?`<small>Disponible après dépenses prévues : <b>${eur(margin/100)}</b></small>`:`<small class="neg">${paid>limit?'Limite dépassée':'Dépassement prévu'} : <b>${eur(-margin/100)}</b></small>`}</section>`;
+    }).join('');
+    openSheet('Catégories et enveloppes du mois', `<form class="form" id="envelopesForm"><p>Limites de ${ML[month].toLowerCase()} : elles ne déplacent pas ton argent.</p>${cards}<button class="action">Enregistrer mes enveloppes</button></form><button class="ghost" data-add-category>Ajouter une catégorie</button>
+    ${hybridProjection?'<button class="ghost" data-rc-carry>Reconduire automatiquement</button>':'<button class="ghost" data-a32-copy-limits>Reconduire les limites enregistrées</button>'}
+    ${(extra.categories||[]).length ? `<details class="card"><summary>${hybridProjection?'Gérer mes catégories':'Renommer mes catégories'}</summary>${extra.categories.map(c=>hybridProjection?`<div class="row"><span>${esc(c.name)}${c.archived?' · Archivée':''}</span><button class="ghost" data-rc-cat="${esc(c.id)}" data-rc-un="${c.archived?'1':'0'}">${c.archived?'Réactiver':'Archiver'}</button>${c.archived?'':`<button class="link" data-a32-category="${esc(c.id)}">Renommer</button>`}</div>`:`<button class="ghost" data-a32-category="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</details>` : ''}`);
   }
+
+  function rcCarrySheet(){
+    const source=key(), first=monthKeyAdd(svRealKey(),1);
+    const existing=extra.rcCarry||[];
+    const chosen=Object.entries(budget.monthlyData[source]?.meta?.categoryBudgets||{}).filter(([id])=>Object.hasOwn(CATS,id)&&RcRules.selectable(id,extra)&&!existing.some(p=>p.id===id&&!p.until));
+    return openSheet('Reconduction automatique',`<div class="stack">${chosen.length?`<form class="form" id="rcCarry"><p>Reprend la limite, pas les dépenses ni le reste. Une limite fixée pour un mois l’emporte.</p>
+    <input type="hidden" name="source" value="${esc(source)}">
+    <label>Enveloppe<select name="categoryId">${chosen.map(([id,n])=>`<option value="${esc(id)}">${esc(CATS[id])} · ${eur(n)}</option>`).join('')}</select></label>
+    <label>À partir du mois<input type="month" name="from" min="${first}" value="${first}" required></label><button class="action">Confirmer la reconduction</button></form>`:'<p>Aucune limite manuelle disponible dans le mois affiché.</p>'}
+    ${existing.filter(p=>!p.until).map(p=>`<div class="row"><span>${esc(CATS[p.id]||p.id)} · ${eur(p.cents/100)} depuis ${esc(p.from)}</span><button class="ghost" data-rc-carry-stop="${esc(p.id)}">Arrêter</button></div>`).join('')}</div>`);
+  }
+
+  function a32CopyLimitsSheet(){
+    const source=budget.monthlyData[key()]?.meta?.categoryBudgets||{};
+    const entries=Object.entries(source).filter(([id])=>Object.hasOwn(CATS,id));
+    if(!entries.length)return openSheet('Reconduire mes limites','<p>Aucune limite enregistrée dans ce mois.</p>');
+    const first=monthKeyAdd(key()>svRealKey()?key():svRealKey(),1);
+    const periods=Array.from({length:12},(_,i)=>monthKeyAdd(first,i));
+    const label=k=>ML[+k.slice(5)-1]+' '+k.slice(0,4);
+    return openSheet('Reconduire mes limites',`<form id="a32CopyLimits" class="form"><p>Copie uniquement les limites cochées, pas les dépenses ni les montants disponibles. Une limite déjà enregistrée bloque toute la copie.</p>
+      <input type="hidden" name="sourceMonth" value="${esc(key())}">
+      <label>Mois de destination<select name="destination">${periods.map(k=>`<option value="${k}">${esc(label(k))}</option>`).join('')}</select></label>
+      ${entries.map(([id,v])=>`<label><input type="checkbox" name="category" value="${esc(id)}" ${!Object.hasOwn(budget.monthlyData[first]?.meta?.categoryBudgets||{},id)?'checked':''}> ${esc(CATS[id])} · ${eur(v)}
+        <small>${periods.flatMap(k=>Object.hasOwn(budget.monthlyData[k]?.meta?.categoryBudgets||{},id)?[label(k)]:[]).map(esc).join(' · ') || 'Aucun conflit connu'}${periods.some(k=>Object.hasOwn(budget.monthlyData[k]?.meta?.categoryBudgets||{},id))?' : limite déjà définie':''}</small></label>`).join('')}
+      <button class="action">Confirmer la reconduction</button></form>`);
+  }
+
+  function a33OccurrencePeriods(t,now=svRealKey()){
+    return Array.from({length:12},(_,i)=>monthKeyAdd(now,i+1)).filter(k=>occurrenceIndex({...t,skipMonths:[]},k)!=null);
+  }
+
+  function a33OccurrenceBusy(t,k){
+    return ['income','expenses'].some(field=>budget.monthlyData[k]?.[field]?.some(x=>x.templateId===t.id));
+  }
+
+  function a32OccurrenceEdit(id){
+    const matches=(budget.recurringTemplates||[]).filter(x=>x.id===id);
+    if(matches.length!==1)return openSheet('Récurrence non identifiée','<p>Aucun changement : la récurrence ne correspond pas à une règle unique.</p>');
+    const t=matches[0];
+    if(num(t.installments)>0||t.freq==='once')return;
+    if(hybridProjection){
+      const now=svRealKey(), next=monthKeyAdd(now,1);
+      const periods=t.rcPauses||[], tail=periods.at(-1), pending=periods.filter(p=>!p.until||p.until>next), active=pending.at(-1);
+      const first=t.startDate?.slice(0,7)>next?t.startDate.slice(0,7):next;
+      const earliest=active&&active.from>next?active.from:active?next:first;
+      return openSheet('Gérer la récurrence',`<form class="form" id="rcRecurring">
+        <input type="hidden" name="ruleId" value="${esc(t.id)}"><input type="hidden" name="kind" value="${active?'rc-resume':'rc-pause'}">
+        <p>${esc(t.name)} · ${active?'Suspendue à partir de '+esc(active.from)+(active.until?' · reprise prévue en '+esc(active.until):' sans date de fin'):'Les opérations existantes restent intactes.'}</p>
+        ${active?`<label>Suspension à modifier<select name="pauseFrom">${pending.map(p=>`<option value="${esc(p.from)}" ${p===active?'selected':''}>${esc(p.from)} · ${p.until?'reprise '+esc(p.until):'sans date de fin'}</option>`).join('')}</select></label>`:''}
+        <label>${active?'Reprendre à partir de':'Suspendre à partir de'}<input name="from" type="month" min="${active?next:earliest}" value="${earliest}" required></label>
+        ${active?'':`<label>Mois de reprise (facultatif)<input name="until" type="month" min="${monthKeyAdd(earliest,1)}"></label><small>Sans mois de reprise, la suspension reste active jusqu’à une réactivation volontaire.</small>`}
+        <button class="action">${active?'Confirmer la reprise':'Confirmer la suspension'}</button></form>
+        ${active&&tail.until&&(!t.endDate||tail.until<=t.endDate.slice(0,7))?`<details class="card"><summary>Planifier une autre suspension</summary>
+        <form class="form" id="rcRecurringPlan"><input type="hidden" name="ruleId" value="${esc(t.id)}"><input type="hidden" name="kind" value="rc-pause">
+        <label>Suspendre à partir de<input name="from" type="month" min="${esc(tail.until)}" value="${esc(tail.until)}" required></label>
+        <label>Mois de reprise (facultatif)<input name="until" type="month" min="${monthKeyAdd(tail.until,1)}"></label>
+        <small>Sans mois de reprise, la suspension reste active jusqu’à une réactivation volontaire.</small><button class="action">Confirmer cette autre suspension</button></form></details>`:''}
+        <button class="ghost" data-rc2-series="${esc(t.id)}">Modifier à partir d’un mois futur</button>
+        <button class="ghost danger" data-rc2-end="${esc(t.id)}">Arrêter les échéances futures</button>`);
+    }
+    const periods=a33OccurrencePeriods(t);
+    const label=k=>ML[+k.slice(5)-1]+' '+k.slice(0,4);
+    return openSheet('Suspendre ou réactiver',`<form class="form" id="a32Occurrence">
+      <input type="hidden" name="template" value="${esc(t.id)}"><p>${esc(t.name)}. Agit seulement sur les occurrences futures. Si une opération est déjà enregistrée, aucun changement. Une réactivation peut aussi rétablir une ancienne occurrence ignorée ou supprimée, ces états n’étant pas distingués par A3.</p>
+      ${periods.length?`<label>À partir de<select name="period">${periods.map(k=>`<option value="${k}" ${a33OccurrenceBusy(t,k)?'disabled':''}>${esc(label(k))} · ${a33OccurrenceBusy(t,k)?'déjà enregistré':t.skipMonths?.includes(k)?'suspendu':'prévu'}</option>`).join('')}</select></label>
+        <label>Jusqu’à<select name="until"><option value="">Ce mois seulement</option>${periods.map(k=>`<option value="${k}">${esc(label(k))}</option>`).join('')}</select></label>
+        <label>Action<select name="operation"><option value="pause">Suspendre</option><option value="resume">Réactiver</option></select></label>
+        ${periods.some(k=>!a33OccurrenceBusy(t,k))?'<button class="action">Confirmer</button>':''}`: '<p>Aucune occurrence modifiable dans les 12 prochains mois.</p>'}</form>`);
+  }
+
+  function rc2SeriesForm(id,ending){
+    const t=budget.recurringTemplates.find(x=>x.id===id);
+    if(!hybridProjection||!t)return;
+    const floor=svRealKey()>t.startDate.slice(0,7)?svRealKey():t.startDate.slice(0,7);
+    const first=monthKeyAdd(floor,1);
+    openSheet(ending?'Arrêter les échéances futures':'Modifier une série pour l’avenir',`<form class="form" id="rc2Series" data-series="${esc(id)}" data-ending="${ending?'yes':'no'}">
+      <p>Le passé et les opérations déjà enregistrées ne sont pas modifiés.</p><label>À partir du mois<input type="month" name="from" min="${first}" value="${first}" required></label>
+      ${ending?'':`<label>Libellé<input name="name" value="${esc(t.name)}" required></label>
+      <label>Montant (€)<input name="amount" type="number" step="0.01" min="0.01" value="${num(t.amount)}" required></label>
+      <label>Jour du mois<input name="day" type="number" min="1" max="31" value="${num(t.dueDay)}" required></label>
+      <label>Catégorie<select name="cat">${Object.entries(CATS).filter(([id])=>id!=='credits'&&RcRules.selectable(id,extra)).map(([id,name])=>`<option value="${esc(id)}" ${id===t.cat?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`}
+      <button class="action">${ending?'Confirmer l’arrêt futur':'Confirmer la modification future'}</button></form>`);
+  }
+
+  function a31RecurringSheet() {
+    const rows = budget.recurringTemplates || [];
+    const cutoff = svRealKey();
+    const group=(list)=>list.map(t=>{
+      const end=typeof t.endDate==='string' && /^\d{4}-\d{2}-\d{2}$/.test(t.endDate)?t.endDate:null;
+      const related=rows.some(x=>x!==t && x.kind===t.kind && String(t.name||'').trim().toLowerCase()===String(x.name||'').trim().toLowerCase() && Core.cents(t.amount)===Core.cents(x.amount) &&
+        (!t.endDate || !x.startDate || t.endDate>=x.startDate) && (!x.endDate || !t.startDate || x.endDate>=t.startDate));
+      const pause=hybridProjection?(t.rcPauses||[]).find(p=>!p.until||p.until>cutoff):null;
+      return `<div class="row"><div class="row-main"><b>${esc(t.name)}</b><small>${esc(freqLabel(t))}${end?' · Fin : '+esc(dateLabelLong(end)):''}</small>
+        ${pause?`<small>${pause.from>cutoff?'Pause prévue depuis ':'Suspendue depuis '}${esc(pause.from)}${pause.until?' · reprise '+esc(pause.until):' · sans date de fin'}</small>`:''}
+        ${related?'<small>Règle similaire à vérifier</small>':''}</div><b>${eur(t.amount)}</b>${t.freq!=='once'&&num(t.installments)===0&&t.id?`<button class="link" data-a32-occurrence="${esc(t.id)}">Gérer</button>`:''}</div>`;
+    }).join('');
+    const ended=t=>typeof t.endDate==='string'&&t.endDate.slice(0,7)<cutoff;
+    openSheet('Règles de récurrence', `<div class="stack a31-recurrences">
+      <section class="card list"><h2>Dépenses</h2>${group(rows.filter(t=>t.kind==='expense'&&!ended(t)))||'<div class="empty">Aucune règle de dépense en cours.</div>'}</section>
+      <section class="card list"><h2>Revenus</h2>${group(rows.filter(t=>t.kind==='income'&&!ended(t)))||'<div class="empty">Aucune règle de revenu en cours.</div>'}</section>
+      ${rows.some(ended)?`<details class="card"><summary>Règles à date de fin passée</summary>${group(rows.filter(ended))}</details>`:''}
+      <small>Modifie une règle depuis l’opération concernée. Aucune règle similaire n’est fusionnée.</small></div>`);
+  }
+
+  function rmPermanentGuide(){
+    const modules=[
+      ['home','Accueil','Vérifie le solde de départ, les revenus reçus et les prochaines échéances.'],
+      ['transactions','Dépenses','Ajoute une dépense ou un revenu et ne marque réglé ou reçu qu’après paiement.'],
+      ['planning','Planification','Retrouve les événements et les échéances à leur date réelle.'],
+      ['analysis','Analyse et Bilan intelligent','Consulte le Bilan, le point bas et les projections. Une simulation ne change pas ton budget.'],
+      ['savings','Épargne','Sépare le total détenu des versements du mois. Un transfert entre poches n’est pas une dépense.'],
+      ['goals','Objectifs','Consulte les parts documentées, sans compter deux fois une poche commune.'],
+      ['plus','Plus','Retrouve les récurrences, enveloppes, rappels, sauvegardes et l’aide.']
+    ];
+    return `<section class="card"><h2>Guide permanent</h2>${modules.map(([id,title,text])=>`<details><summary>${title}</summary><p>${text}</p><button type="button" class="ghost" data-go="${id}">Ouvrir ${title}</button></details>`).join('')}
+      ${window.ORION_RC3_RECIPE?'<p><a href="../../start.html">Essayer ORION START séparément</a>. Aucun transfert automatique de ton brouillon dans le budget.</p>':''}</section>`;
+  }
+
   function info(msg) {
-    const help=`<div class="stack"><p>Le solde du mois est calculé : départ + revenus reçus − dépenses réglées − épargne réellement sortie du compte. La projection ajoute les revenus attendus et retranche les dépenses prévues.</p><p>Le nom « Salaire » ne confirme jamais un encaissement. Coche « Déjà payé / reçu » uniquement après réception.</p><p>Pour l’épargne, une affectation dans une poche est une réservation. Coche « Argent transféré hors du compte suivi » seulement si le compte a été débité.</p><p>Dans Plus, tu peux régler le solde de départ et les enveloppes, puis exporter un fichier JSON. Conserve une copie externe avant changement de téléphone.</p><p>${window.ORION_NATIVE?.isNative?'Les rappels locaux se programment avec ton autorisation pour les échéances à venir. Leur affichage dépend des réglages de ton téléphone.':'Les alertes web sont vérifiées à l’ouverture et au retour dans l’app. Elles ne constituent pas un rappel garanti lorsque l’app est fermée.'}</p><p><a href="./confidentialite.html">Confidentialité et stockage</a> · <a href="./assistance.html">Assistance</a></p></div>`;
-    openSheet(msg,msg==='Aide'?help:`<div class="stack"><p>Budget Orion 7.3 — suivi budgétaire personnel avec saisie manuelle. Aucun compte bancaire connecté.</p><p>Les simulations sont des hypothèses ; elles ne garantissent aucun rendement.</p><p><a href="./confidentialite.html">Confidentialité</a> · <a href="./assistance.html">Assistance</a></p></div>`);
+    const help=`<div class="stack">${rmPermanentGuide()}<p>Le solde du mois est calculé : départ + revenus reçus − dépenses réglées − épargne réellement sortie du compte. La projection ajoute les revenus attendus et retranche les dépenses prévues.</p><p>Le nom « Salaire » ne confirme jamais un encaissement. Coche « Déjà payé / reçu » uniquement après réception.</p><p>Pour l’épargne, une affectation dans une poche est une réservation. Coche « Argent transféré hors du compte suivi » seulement si le compte a été débité.</p><p>Dans Plus, tu peux régler le solde de départ et les enveloppes, puis exporter un fichier JSON. Conserve une copie externe avant changement de téléphone.</p><p>${window.ORION_NATIVE?.isNative?'Les rappels locaux se programment avec ton autorisation pour les échéances à venir. Leur affichage dépend des réglages de ton téléphone.':'Les alertes web sont vérifiées à l’ouverture et au retour dans l’app. Elles ne constituent pas un rappel garanti lorsque l’app est fermée.'}</p><p><a href="./confidentialite.html">Confidentialité et stockage</a> · <a href="./assistance.html">Assistance</a></p></div>`;
+    openSheet(msg,msg==='Aide'?help:`<div class="stack"><p>Budget ORION RC4 Release Master · copie de développement — suivi budgétaire personnel avec saisie manuelle. Aucun compte bancaire connecté.</p><p>Les simulations sont des hypothèses ; elles ne garantissent aucun rendement.</p><p><a href="./confidentialite.html">Confidentialité</a> · <a href="./assistance.html">Assistance</a></p></div>`);
   }
 
   async function exportData() {
+    if(hybridProjection || Hybrid?.active())throw Error('Utilise Sauvegarder HYBRID V7 : l’export R3 omettrait des écritures.');
     const payload = { budget, goals, extra, backups, exported: new Date().toISOString(), schema: SCHEMA_VERSION };
     if(window.ORION_NATIVE?.isNative)return window.ORION_NATIVE.exportBackup(payload,`budget-orion-${today()}.json`);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -3065,6 +4514,7 @@
 
   function isValidBackupPayload(obj) { try { Core.validateBackup(obj); return true; } catch { return false; } }
   function applyImport(input) {
+    if(hybridReadOnly) throw Error('Pour importer une sauvegarde R3, commence dans R3. Pour une sauvegarde V7, utilise Restaurer HYBRID.');
     const obj=Core.validateBackup(input);
     snapshotNow('Avant import / restauration',true);
     const safety=clone(backups);
@@ -3088,6 +4538,38 @@
     Object.assign(newTpl, newValues);
     budget.recurringTemplates.push(newTpl);
     return newTpl;
+  }
+
+  function h4CreateExpense(fd) {
+    const allowed = new Set(['type','idx','kind','name','amount','date','cat','masterManualIcon','recur','interval','count','paid']);
+    const seen = new Set();
+    for(const [key,value] of fd){
+      if(!allowed.has(key)||seen.has(key)||typeof value!=='string')throw Error('Ce formulaire contient des informations que HYBRID ne peut pas conserver.');
+      seen.add(key);
+    }
+    const type=fd.get('type'),idx=fd.get('idx'),recur=fd.get('recur');
+    if(!['income','expense'].includes(type)||fd.get('kind')!==type||fd.get('count')||
+       fd.get('masterManualIcon')||![null,'on'].includes(fd.get('paid')))
+      throw Error('Saisie non prise en charge (type, crédit ou icône). Aucun changement effectué.');
+    const name=String(fd.get('name')||'').trim(), cat=fd.get('cat'), date=fd.get('date');
+    const exact=/^(\d+)(?:\.(\d{1,2}))?$/.exec(fd.get('amount')||'');
+    const amountCents=exact ? Number(exact[1])*100+Number((exact[2]||'').padEnd(2,'0')) : 0;
+    if(!name||name.length>120||!Object.hasOwn(CATS,cat)||cat==='credits'||!Number.isSafeInteger(amountCents)||amountCents<=0||amountCents>1e14)
+      throw Error('Vérifie le libellé, le montant et la catégorie. Un échéancier n’est pas une dépense ponctuelle.');
+    if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date.slice(0,7)!==key()||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)
+      throw Error('Choisis une date valide dans la période affichée.');
+    const paid=fd.get('paid')==='on';
+    if(paid&&idx===''&&date>today())throw Error('Une dépense datée dans le futur ne peut pas être marquée payée lors de cette saisie.');
+    if(recur!=='once'){
+      const interval={monthly:1,quarterly:3,semiannual:6,annual:12,custom:Number(fd.get('interval'))}[recur];
+      if(idx!==''||paid||!interval||date<today())throw Error('Seules les nouvelles récurrences ordinaires non réglées à partir d’aujourd’hui sont prises en charge.');
+      return h3NativeWrite({kind:'rc-template',type,name,cat,amountCents,date,interval});
+    }
+    if(type!=='expense')throw Error('Ce type de saisie ponctuelle n’est pas encore raccordé.');
+    if(idx==='')return h3NativeWrite({kind:'expense',month:key(),name,amountCents,cat,date,paid});
+    const {index,id}=rcExpenseIdentity(idx);
+    if(!confirm('Enregistrer la modification de cette dépense et conserver sa version précédente dans le journal ?'))return;
+    return h3NativeWrite({kind:'expenseEdit',month:key(),index,id,name,amountCents,cat,date,paid});
   }
 
   function saveTx(fd) {
@@ -3133,7 +4615,22 @@
     saveBudget();closeSheet();render();
   }
 
+  function rcExpenseIdentity(idx){
+    const index=Number(idx),row=budget.monthlyData[key()]?.expenses?.[index];
+    if(!/^\d+$/.test(idx)||!row?.id||monthObj().expenses[index]?.id!==row.id)throw Error('Dépense sans identifiant vérifiable.');
+    const rawIndex=Hybrid.nativeIndex(key(),'expenses',row.id);
+    if(rawIndex<0)throw Error('Cette ligne doit être gérée dans son échéancier.');
+    return {index:rawIndex,id:row.id};
+  }
+
   function deleteTx() {
+    if(hybridProjection){
+      const f=new FormData($('#txForm'));
+      if(f.get('type')!=='expense')throw Error('Seules les dépenses ponctuelles identifiées sont supprimables ici.');
+      const target=rcExpenseIdentity(f.get('idx'));
+      if(!confirm('Supprimer cette dépense ? La version précédente est conservée dans le journal.'))return;
+      return h3NativeWrite({kind:'expenseDelete',month:key(),...target});
+    }
     const fd=new FormData($('#txForm')),type=fd.get('type')||fd.get('kind'),field=type==='income'?'income':'expenses',idx=+fd.get('idx'),scope=fd.get('scope')||'all';
     const item=monthObj()[field][idx];if(!item)return;const tpl=budget.recurringTemplates.find(t=>t.id===item.templateId);
     if(!confirm(tpl?'Arrêter cette récurrence pour la portée choisie ? Les opérations déjà réglées seront conservées (sauf suppression de cette occurrence uniquement).':'Supprimer cette opération ?'))return;
@@ -3151,6 +4648,7 @@
 
   document.addEventListener('click', guard(e => {
     const tog = e.target.closest('[data-toggle]');
+    if (tog && hybridProjection) return h3TogglePaid(tog);
     if (tog) { const arr = tog.dataset.toggle === 'income' ? monthObj().income : monthObj().expenses; const iidx = +tog.dataset.index; const item = arr[iidx]; if (item) { const kind = tog.dataset.toggle; item.paid = !item.paid; item.paidDate = item.paid ? today() : ''; const wasPaid = item.paid; saveBudget(); render(); toast(wasPaid ? (kind === 'income' ? '✓ Marqué reçu' : '✓ Marqué payé') : 'Repassé en prévu', () => { const a2 = kind === 'income' ? monthObj().income : monthObj().expenses; const it2 = a2[iidx]; if (it2) { it2.paid = !it2.paid; it2.paidDate = it2.paid ? today() : ''; saveBudget(); render(); } }); } return; }
 
     const txv = e.target.closest('[data-tx-view]'); if (txv) { const v = txv.dataset.txView; txView = ['all','due','paid'].includes(v)?v:'all'; if (v !== 'due') txQuick = 'all'; if (page !== 'transactions') { page = 'transactions'; } render(); return; }
@@ -3171,30 +4669,161 @@
     if (e.target.closest('[data-edit-period]')) { $('#periodBtn').click(); return; }
     if (e.target.closest('[data-home-glance]')) { const h = localStorage.getItem('orion_ui_glanceHidden') === '1'; try { localStorage.setItem('orion_ui_glanceHidden', h ? '0' : '1'); } catch {} render(); return; }
 
+    if (e.target.closest('[data-open-bilan-advice]')) {
+      page = 'analysis'; stratPreviewRate = null; closeSheet(); render();
+      document.getElementById('orionAnalyseBilan')?.dispatchEvent(new Event('orion-open-bilan'));
+      document.getElementById('op-tab-bilan')?.click();
+      const target = document.getElementById('op-conseils') || document.getElementById('orionBilanV73');
+      if (target) {
+        target.tabIndex = -1;
+        target.style.scrollMarginTop = '100px';
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:'start'});
+      }
+      return;
+    }
+
+    const shift=e.target.closest('[data-rm-period-shift]');
+    if(shift)return releaseShift(Number(shift.dataset.rmPeriodShift));
+    const yearChange=e.target.closest('[data-rm-period-year]');
+    if(yearChange){const n=Number(yearChange.dataset.rmPeriodYear);return releasePeriodPicker(releasePickerYear+n,n);}
+    const pick=e.target.closest('[data-rm-period-month]');
+    if(pick){closeSheet();return releasePeriod(releasePickerYear,Number(pick.dataset.rmPeriodMonth));}
+    if(e.target.closest('[data-rm-period-today]'))return releaseCurrent();
+    const stopPlan=e.target.closest('[data-rc4-stop]');
+    if(stopPlan&&confirm('Arrêter ce réglage du plan sans déplacer d’argent ?'))return h3NativeWrite({kind:'rc4-release-plan',creditId:stopPlan.dataset.rc4Stop,destination:'stop',targetId:'',amountCents:0});
+    if(stopPlan)return;
+    const cv=e.target.closest('[data-rm-credit-view]');
+    if(cv && ['ongoing','done','projection'].includes(cv.dataset.rmCreditView)){rmCreditView=cv.dataset.rmCreditView;render();$('#view [data-rm-credit-view="'+rmCreditView+'"]')?.focus();return;}
+    if(e.target.closest('[data-rm-export]')){
+      return openSheet('Exports de mes données',`<section class="form">
+        ${Hybrid?.active()?'<button type="button" class="action" data-h2-backup>Exporter la sauvegarde compatible</button>':''}
+        <button type="button" class="ghost" data-export>Exporter le format historique</button>
+      </section>`);
+    }
+    if(e.target.closest('[data-rm-history]')){
+      return openSheet('Historique des actions',`<section class="form">
+        <button type="button" class="action" data-hybrid-journal>Journal des mouvements d’épargne</button>
+        ${Hybrid?.archives()?.length?'<button type="button" class="ghost" data-h4-archives>Décisions de rapprochement</button>':''}
+        ${Hybrid?.active()?'<button type="button" class="ghost" data-h4-reserves>Affectations de poches</button>':''}
+      </section>`);
+    }
     const g = e.target.closest('[data-go]'); if (g) { page = g.dataset.go; if (page !== 'strategy') stratPreviewRate = null; closeSheet(); render(); return; }
     if(e.target.closest('[data-setup]'))return setupSheet();
     if(e.target.closest('[data-opening-balance]'))return openingBalanceSheet();
     const carry=e.target.closest('[data-carry-balance]');if(carry){$('#openingForm [name=amount]').value=carry.dataset.carryBalance;return;}
     if(e.target.closest('[data-add-income]'))return txForm('income');
     if(e.target.closest('[data-envelopes]'))return envelopesSheet();
+    const cr=e.target.closest('[data-rc2-credit]');
+    if(cr){const t=budget.recurringTemplates.find(x=>x.id===cr.dataset.rc2Credit);if(t)return rcCreditSheet(t);}
+    if(e.target.closest('[data-rc2-register]')){
+      if(!confirm('Raccorder sans enregistrer de paiement ?'))return;
+      return h3NativeWrite({kind:'rc-credit-register',id:$('#rc2Credit').dataset.credit});
+    }
+    const repay=e.target.closest('[data-a31-repayment]');
+    if(repay){
+      const matches=(budget.recurringTemplates||[]).filter(t=>t.id===repay.dataset.a31Repayment && t.kind==='expense' && num(t.installments)>0);
+      if(matches.length!==1) return openSheet('Remboursement anticipé','<p>Impossible d’identifier un échéancier unique.</p>');
+      return a31RepaymentSheet(matches[0]);
+    }
+    if(e.target.closest('[data-a32-apply-split]')){
+      const f=$('#a31GoalsSim');
+      if(!f)return;
+      const mode=f.querySelector('[name=mode]').value;
+      if(mode!=='split'&&!(mode==='temporary'&&hybridProjection))return;
+      const from=f.querySelector('[name=source]').value, to=f.querySelector('[name=destination]').value;
+      const find=id=>(extra.pockets||[]).filter(p=>p.id===id);
+      const as=find(from), bs=find(to);
+      const input=f.querySelector('[name=amount]');
+      const a=as[0], b=bs[0], d=Core.cents(input.value);
+      const x=Core.cents(a?.monthlyTarget), y=Core.cents(b?.monthlyTarget);
+      if(as.length!==1||bs.length!==1||from===to||!input.validity.valid||!Number.isSafeInteger(d)||d<=0||
+        !Number.isSafeInteger(x)||!Number.isSafeInteger(y+d)||d>x||y<0)throw Error('Versements non modifiés : vérifie les deux poches et le montant.');
+      const blocked=rc4GoalBlock(a,b,false);
+      if(blocked)throw Error(blocked);
+      if(mode==='temporary'){
+        const months=Number(f.querySelector('[name=months]').value);
+        const first=monthKeyAdd(svRealKey(),1),last=monthKeyAdd(svRealKey(),months);
+        if(!Number.isInteger(months)||months<1||months>60)throw Error('Choisis une durée entre 1 et 60 mois.');
+        if(!confirm(`De ${first} à ${last} : ${a.name} ${eur((x-d)/100)}, ${b.name} ${eur((y+d)/100)} par mois ? Aucun solde ne sera déplacé.`))return;
+        return h3NativeWrite({kind:'temporary',from,to,amountCents:d,months});
+      }
+      if(!confirm(`Confirmer ce réglage mensuel : ${a.name} ${eur((x-d)/100)}, ${b.name} ${eur((y+d)/100)} ? Aucun solde ne sera déplacé.`))return;
+      if(hybridProjection)return h3NativeWrite({kind:'targets',from,to,amountCents:d});
+      a.monthlyTarget=(x-d)/100;b.monthlyTarget=(y+d)/100;saveExtra();closeSheet();render();return;
+    }
+    if(e.target.closest('[data-rc-carry]'))return rcCarrySheet();
+    const carryStop=e.target.closest('[data-rc-carry-stop]');
+    if(carryStop&&confirm('Arrêter la reconduction pour les mois futurs ?'))return h3NativeWrite({kind:'rc-carry-stop',id:carryStop.dataset.rcCarryStop,from:monthKeyAdd(svRealKey(),1)});
+    const catRc=e.target.closest('[data-rc-cat]');
+    if(catRc&&confirm(catRc.dataset.rcUn==='1'?'Réactiver cette catégorie ?':'Archiver la catégorie ? Les opérations garderont leur nom et leur historique.'))return h3NativeWrite({kind:catRc.dataset.rcUn==='1'?'rc-unarchive':'rc-archive',id:catRc.dataset.rcCat});
+    if(e.target.closest('[data-a32-copy-limits]')) return a32CopyLimitsSheet();
+    const series=e.target.closest('[data-rc2-series]'),endSeries=e.target.closest('[data-rc2-end]');
+    if(series||endSeries)return rc2SeriesForm(series?.dataset.rc2Series||endSeries.dataset.rc2End,!!endSeries);
+    const occControl=e.target.closest('[data-a32-occurrence]');
+    if(occControl)return a32OccurrenceEdit(occControl.dataset.a32Occurrence);
+    const categoryControl=e.target.closest('[data-a32-category]');
+    if(categoryControl){
+      const c=(extra.categories||[]).find(c=>c.id===categoryControl.dataset.a32Category);
+      if(c)return openSheet('Renommer une catégorie',`<form class="form" id="a32RenameCategory"><input type="hidden" name="categoryId" value="${esc(c.id)}"><label>Nouveau nom<input name="name" maxlength="60" required value="${esc(c.name)}"></label><p>Les opérations gardent la même catégorie et le même identifiant.</p><button class="action">Confirmer le nouveau nom</button></form>`);
+      return;
+    }
     if(e.target.closest('[data-add-category]'))return openSheet('Ajouter une catégorie',`<form class="form" id="categoryForm"><label>Nom<input name="name" maxlength="60" required></label><button class="action">Ajouter</button></form>`);
     if (e.target.closest('[data-add-tx]')) return txForm();
-    if (e.target.closest('[data-add-tx-install]')) return txForm('expense', '', true);
+    if (e.target.closest('[data-add-tx-install]')) {
+      if(!hybridProjection)return txForm('expense','',true);
+      return openSheet('Ajouter un échéancier',`<form class="form" id="rc2CreditNew"><p>Même montant mensuel et jour de prélèvement ; 2 à 60 dates. Aucune échéance n’est déclarée réglée.</p>
+        <label>Libellé<input name="name" maxlength="96" required></label><label>Montant de chaque échéance (€)<input name="amount" type="number" min="0.01" step="0.01" required></label>
+        <label>Première échéance<input name="date" type="date" min="${today()}" value="${today()}" required></label><label>Nombre d’échéances<input name="count" type="number" min="2" max="60" step="1" required></label><button class="action">Enregistrer l’échéancier</button></form>`);
+    }
+    const reserveBirthday=e.target.closest('[data-a33-birthday-reserve]');
+    if(reserveBirthday) return a33BirthdayReserve(+reserveBirthday.dataset.a33BirthdayReserve);
     if (e.target.closest('[data-open-birthday]')) return birthdayForm();
     const gld = e.target.closest('[data-gl-detail]'); if (gld) return goalDetail(gld.dataset.glDetail);
-    const glv = e.target.closest('[data-gl-view]'); if (glv) { glView = glv.dataset.glView; render(); return; }
-    if (e.target.closest('[data-gl-sort]')) { const order = ['progress', 'priority', 'date', 'amount']; glSort = order[(order.indexOf(glSort) + 1) % order.length]; render(); return; }
+    const glv = e.target.closest('[data-gl-view]'); if (glv) {
+      const isSubView=!!glv.closest('.gl07-view-options');
+      glView = glv.dataset.glView; render();
+      const group=isSubView?'.gl07-view-options':'nav[aria-label="Espaces Objectifs"]';
+      if(isSubView&&glView==='list')$('#view .gl07-view-options').open=true;
+      $('#view '+group+' [data-gl-view="'+glView+'"]')?.focus({preventScroll:true});
+      return;
+    }
+    if (e.target.closest('[data-gl-sort]')) { const order = ['progress', 'priority', 'date', 'amount']; glSort = order[(order.indexOf(glSort) + 1) % order.length]; render(); $('#view .gl07-view-options').open=true; $('#view [data-gl-sort]')?.focus({preventScroll:true}); return; }
     const glp = e.target.closest('[data-gl-primary]'); if (glp) { const id = glp.dataset.glPrimary; goals.forEach(g => g.primary = (g.id === id) ? !g.primary : false); saveGoals(); closeSheet(); render(); toast('Objectif principal mis à jour'); return; }
     const gla = e.target.closest('[data-gl-archive]'); if (gla) { const g = goals.find(x => x.id === gla.dataset.glArchive); if (g) { g.archived = !g.archived; saveGoals(); closeSheet(); render(); toast(g.archived ? 'Objectif archivé 🎉' : 'Objectif réactivé'); } return; }
     const gle = e.target.closest('[data-gl-emoji]'); if (gle) { const f = $('#goalForm'); if (f) { f.querySelector('[name=emoji]').value = gle.dataset.glEmoji; $$('.gl-emopick button').forEach(b => b.classList.toggle('on', b === gle)); } return; }
 
     if (e.target.closest('[data-add-goal]')) return goalForm();
+    const svMaster=e.target.closest('[data-sv-master-view]');
+    if(svMaster){
+      const next=svPremiumViews.find(([id])=>id===svMaster.dataset.svMasterView)?.[0];
+      if(!next)return;svPremiumView=next;render();
+      $('#view [data-sv-master-view][aria-pressed="true"]')?.focus({preventScroll:true});
+      return;
+    }
+    const svAction=e.target.closest('[data-sv-master-action]');
+    if(svAction){
+      const mode=svAction.dataset.svMasterAction;
+      if(!hybridProjection||!Hybrid?.active()||Hybrid.status?.().diverged||
+         !['transfer','deposit','withdraw'].includes(mode)||(mode==='withdraw'&&Hybrid.role!=='candidat'))return;
+      return h2Movement(mode);
+    }
     const svv = e.target.closest('[data-validate-saving]'); if (svv) { const k = svv.dataset.validateSaving; if (svStatus(k).status === 'future') { toast('Mois à venir : pas encore de validation.'); return; } return savingsValidateSheet(k); }
     const svy = e.target.closest('[data-sv-year]'); if (svy) { svYear = (svYear || year) + (+svy.dataset.svYear); render(); return; }
+    const svFlow = e.target.closest('[data-sv-flow]'); if(svFlow) { svFlowMode=svFlow.dataset.svFlow; render(); $('#view [data-sv-flow][aria-pressed=true]')?.focus({preventScroll:true}); return; }
+    if (e.target.closest('[data-rc4-reserve-preview]')) return rc4ReservePreview();
+    const goalPreview = e.target.closest('[data-a31-goal-preview]');
+    if (goalPreview) return a31GoalsPreview(goalPreview.dataset.a31GoalPreview);
+    if (e.target.closest('[data-a31-saving-preview]')) return savingsCatchupSheet();
     const svm = e.target.closest('[data-sv-mode]'); if (svm) { svChartMode = svm.dataset.svMode; render(); return; }
     if (e.target.closest('[data-sv-regularity]')) return savingsRegularitySheet();
     if (e.target.closest('[data-sv-catchup]')) return savingsCatchupSheet();
-    const svmo = e.target.closest('[data-sv-mo]'); if (svmo) return savingsValidateSheet(svmo.dataset.svMo);
+    if (!hybridProjection && e.target.closest('[data-sv-legacy-catchup]')) return legacySavingsCatchupSheet();
+    const svmo = e.target.closest('[data-sv-mo]'); if (svmo) {
+      const row = savingsPresentation(Number(svmo.dataset.svMo.slice(0,4))).rows.find(r => r.key===svmo.dataset.svMo);
+      if(!row)return;
+      return openSheet(ML[row.month]+' '+row.key.slice(0,4), `<section class="card"><h2>Mon épargne du mois</h2><p>${row.planned===null?'Objectif non renseigné':eur(row.planned)+' prévus'} · ${row.observed?eur(row.realized)+' validés':'Versements non renseignés'}</p></section>`);
+    }
     const svq = e.target.closest('[data-sv-quick]'); if (svq) { const inp = $('#savingsValidateForm [name=amount]'); if (inp) inp.value = svq.dataset.svQuick; $$('.sv-quick button').forEach(b => b.classList.toggle('on', b === svq)); return; }
     const svn = e.target.closest('[data-sv-nothing]'); if (svn) { const k = svn.dataset.svNothing; const m = monthObj(k); svApplyAllocation(k, {}); m.savings = { amount: 0, paid: true, date: today(), planned: svPlanned(k), alloc: {} }; saveBudget(); closeSheet(); render(); toast('Mois marqué : rien épargné'); return; }
     const svc = e.target.closest('[data-cancel-validation]'); if (svc) { const k = svc.dataset.cancelValidation; const m = budget.monthlyData[k]; if (m && m.savings) { svApplyAllocation(k, {}); const prev = { ...m.savings }; m.savings = { amount: 0, paid: false, date: '', planned: m.savings.planned }; saveBudget(); closeSheet(); render(); toast('Validation annulée', () => { svApplyAllocation(k, prev.alloc || {}); m.savings = prev; saveBudget(); render(); }); } return; }
@@ -3206,12 +4835,17 @@
     if (e.target.closest('[data-open-exchange]')) return exchangeForm();
     if (e.target.closest('[data-edit-strategy]')) return strategyForm();
     if (e.target.closest('[data-add-pocket]')) { const p = { id: uid('pk'), name: 'Nouvelle poche', emoji: '💶', balance: 0, monthlyTarget: 0 }; extra.pockets.push(p); saveExtra(); pocketForm(p.id); return; }
-    if (e.target.closest('[data-open-transfer]')) return transferForm();
+    if (e.target.closest('[data-open-transfer]')) return Hybrid?.active() ? h2Movement() : transferForm();
     const delBackup=e.target.closest('[data-delete-backup]');if(delBackup){if(confirm('Supprimer uniquement ce point historique ? Le budget actuel reste conservé. Exporte une copie si tu veux garder ce point.')){backups=backups.filter(b=>b.id!==delBackup.dataset.deleteBackup);saveBackups();render();}return;}
     if (e.target.closest('[data-make-backup]')) { snapshotNow('Sauvegarde manuelle', false); render(); return; }
     if (e.target.closest('[data-restore-backup]')) { const id = e.target.closest('[data-restore-backup]').dataset.restoreBackup; if (confirm('Restaurer cette sauvegarde ? Ton état actuel sera lui aussi sauvegardé avant.')) { if (restoreSnapshot(id)) afterCommit(()=>{alert('Sauvegarde restaurée.');location.reload();}); } return; }
     const anoe = e.target.closest('[data-an-open-exp]'); if (anoe) { const [y, mo] = anoe.dataset.anOpenExp.split('-').map(Number); year = y; month = mo - 1; saveBudget(); return txForm('expense', anoe.dataset.anOpenIdx); }
     const anp = e.target.closest('[data-an-period]'); if (anp) { anPeriod = anp.dataset.anPeriod; if (anPeriod === 'year' && anYear == null) anYear = year; anTip = null; render(); return; }
+    const a2mode = e.target.closest('[data-an2-mode]'); if (a2mode) { anMode = +a2mode.dataset.an2Mode; render(); return; }
+    const a2metric = e.target.closest('[data-an2-metric]'); if (a2metric) { anMetric = ['Dépenses','Revenus','Différence'][+a2metric.dataset.an2Metric]; render(); return; }
+    const a2mgo = e.target.closest('[data-an2-metric-go]'); if (a2mgo) { anMetric = a2mgo.dataset.an2MetricGo; document.getElementById('an2-evolution')?.scrollIntoView({behavior:'smooth',block:'start'}); render(); return; }
+    const a2range = e.target.closest('[data-an2-range]'); if (a2range) { anRange = [1,6,12][+a2range.dataset.an2Range]; render(); return; }
+    const a2cat = e.target.closest('[data-an2-cat]'); if (a2cat) { anDetailCats = +a2cat.dataset.an2Cat === 1; render(); return; }
     const any = e.target.closest('[data-an-year]'); if (any) { anYear = (anYear || year) + (+any.dataset.anYear); render(); return; }
     const ant = e.target.closest('[data-an-toggle]'); if (ant) { const k = ant.dataset.anToggle; anHidden[k] = !anHidden[k]; render(); return; }
     const anpt = e.target.closest('[data-an-pt]'); if (anpt) { const E = analysisEngine(anPeriod); const pts = anChartPoints(E); const i = +anpt.dataset.anPt; if (anTip === i && pts[i] && pts[i].key && pts[i].has !== false && anPeriod !== 'month') { return anMonthSheet(pts[i].key); } anTip = i; render(); return; }
@@ -3226,9 +4860,9 @@
 
     const pv = e.target.closest('[data-plan-view]'); if (pv) { planView = pv.dataset.planView; render(); return; }
     const pf = e.target.closest('[data-plan-filter]'); if (pf) { planFilter = pf.dataset.planFilter; render(); return; }
-    if (e.target.closest('[data-plan-today]')) { const t = new Date(); year = t.getFullYear(); month = t.getMonth(); planDay = t.getDate(); saveBudget(); render(); return; }
-    const pc = e.target.closest('[data-plan-cursor]'); if (pc) { const [Y, M, D] = pc.dataset.planCursor.split('-').map(Number); year = Y; month = M - 1; planDay = D; planView = 'day'; saveBudget(); render(); return; }
-    const ps = e.target.closest('[data-plan-shift]'); if (ps) { const dir = +ps.dataset.planShift; if (planView === 'month') { month += dir; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } planDay = 1; } else { const step = planView === 'week' ? 7 : 1; const dt = new Date(year, month, (planDay || 1) + dir * step); year = dt.getFullYear(); month = dt.getMonth(); planDay = dt.getDate(); } saveBudget(); render(); return; }
+    if (e.target.closest('[data-plan-today]')) { const t = new Date(); year = t.getFullYear(); month = t.getMonth(); planDay = t.getDate(); if(!hybridReadOnly)saveBudget(); render(); return; }
+    const pc = e.target.closest('[data-plan-cursor]'); if (pc) { const [Y, M, D] = pc.dataset.planCursor.split('-').map(Number); year = Y; month = M - 1; planDay = D; planView = 'day'; if(!hybridReadOnly)saveBudget(); render(); return; }
+    const ps = e.target.closest('[data-plan-shift]'); if (ps) { const dir = +ps.dataset.planShift; if (planView === 'month') { month += dir; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } planDay = 1; } else { const step = planView === 'week' ? 7 : 1; const dt = new Date(year, month, (planDay || 1) + dir * step); year = dt.getFullYear(); month = dt.getMonth(); planDay = dt.getDate(); } if(!hybridReadOnly)saveBudget(); render(); return; }
     const pg = e.target.closest('[data-plan-goto]'); if (pg) { const [Y, M] = pg.dataset.planGoto.split('-').map(Number); year = Y; month = M - 1; planDay = 1; planView = 'month'; saveBudget(); closeSheet(); render(); return; }
     const pdd = e.target.closest('[data-plan-day-detail]'); if (pdd) return dayDetails(+pdd.dataset.planDayDetail);
     const aev = e.target.closest('[data-add-event]'); if (aev) { if (aev.dataset.date) { const [Y, M, D] = aev.dataset.date.split('-').map(Number); year = Y; month = M - 1; planDay = D; } return eventForm(); }
@@ -3256,19 +4890,52 @@
     }
 
     const f = e.target.closest('[data-filter]'); if (f) { txFilter = f.dataset.filter; render(); return; }
-    const sh = e.target.closest('[data-shift]'); if (sh) { month += +sh.dataset.shift; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } saveBudget(); render(); return; }
+    const sh = e.target.closest('[data-shift]'); if (sh) { month += +sh.dataset.shift; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } if(!hybridReadOnly)saveBudget(); render(); return; }
 
     if (e.target.closest('[data-export]')) return exportData();
     if (e.target.closest('[data-import]')) return importData();
-    if (e.target.closest('[data-open-recurring]')) {
-      const a = (budget.recurringTemplates || []);
-      openSheet('Règles de récurrence', `<section class="card list">${a.length ? a.map(t => `<div class="row"><div class="row-main"><b>${esc(t.name)}</b><small>${freqLabel(t)}</small></div><b>${eur(t.amount)}</b></div>`).join('') : '<div class="empty">Aucune règle.</div>'}</section>`);
+    if (e.target.closest('[data-h2-open-movement]')) return h2Movement();
+    if (e.target.closest('[data-h2-activate]')){
+      if(window.ORION_HYBRID_APP.read())return showHybridJournal();
+      if(!confirm('Activer Budget Premium sur cet appareil ? R3 et HYBRID resteront séparés. Ferme les autres fenêtres ORION : une modification tardive de R3 suspendra les saisies HYBRID.'))return;
+      return window.ORION_HYBRID_APP.migrate(lastDisk).then(()=>location.reload());
+    }
+    if(e.target.closest('[data-h4-reconcile]'))return h4Reconcile();
+    if(e.target.closest('[data-h4-preview]'))return h4Preview();
+    if(e.target.closest('[data-h4-confirm]')){
+      if(!h4Plan||JSON.stringify(h4Choices())!==h4Plan.selected)throw Error('Les choix ont changé. Prévisualise à nouveau.');
+      return Hybrid.reconcileCommit(h4Plan.token).then(()=>location.reload());
+    }
+    if(e.target.closest('[data-h4-archives]'))return h4Archives();
+    const archiveLink=e.target.closest('[data-h4-archive]');
+    if(archiveLink)return h4Download('orion-rapprochement-archive.json',Hybrid.archive(archiveLink.dataset.h4Archive));
+    if(e.target.closest('[data-h3-legacy-archive]')){
+      const data=Hybrid.legacyBackup();
+      const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+      const link=document.createElement('a');link.href=url;link.download='orion-r3-source-a-conserver.json';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),2000);
       return;
     }
+    if (e.target.closest('[data-h2-backup]')){
+      const data=window.ORION_HYBRID_APP.backup();
+      const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+      const link=document.createElement('a');link.href=url;link.download='orion-hybrid-v7.json';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),2000);
+      return;
+    }
+    if (e.target.closest('[data-h2-restore]')){
+      return openSheet('Restaurer HYBRID', '<form class="form" id="h2Restore"><p>Réservé à un profil navigateur vierge. Aucune sauvegarde existante n’est remplacée.</p><label>Fichier HYBRID v7<input type="file" name="file" accept=".json,application/json" required></label><button class="action">Restaurer</button></form>');
+    }
+    if (e.target.closest('[data-h4-reserves]')) return h4Reserves();
+    const svJournal=e.target.closest('[data-hybrid-journal]'); if (svJournal) return showHybridJournal(svJournal.dataset.hybridJournal);
+    if (e.target.closest('[data-open-recurring]')) return a31RecurringSheet();
     const inf = e.target.closest('[data-info]'); if (inf) return info(inf.dataset.info);
   }));
 
-  $('#periodBtn').addEventListener('click', guard(() => openSheet('Choisir la période', `<form class="form" id="periodForm"><label>Mois<select name="month">${ML.map((x, i) => `<option value="${i}" ${i === month ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>Année<input name="year" type="number" min="1900" max="2200" value="${year}"></label><button class="action">Afficher</button></form>`)));
+  $('#periodBtn').addEventListener('click', guard(() => {
+    if(hybridReadOnly)return releasePeriodPicker(year);
+    return openSheet('Choisir la période', `<form class="form" id="periodForm"><label>Mois<select name="month">${ML.map((x, i) => `<option value="${i}" ${i === month ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>Année<input name="year" type="number" min="1900" max="2200" value="${year}"></label><button class="action">Afficher</button></form>`);
+  }));
   $('#sheetClose').onclick = closeSheet;
   $('#overlay').onclick = closeSheet;
   document.addEventListener('keydown', e => {
@@ -3296,12 +4963,134 @@
   });
 
   document.addEventListener('submit', guard(async e => {
+    if(e.target.id==='h4Reserve'){
+      e.preventDefault();
+      const f=new FormData(e.target);
+      const [kind,targetId,date]=JSON.parse(f.get('target'));
+      const m=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(f.get('amount')||''));
+      const cents=m ? Number(m[1])*100+Number((m[2]||'').padEnd(2,'0')) : NaN;
+      if(!Number.isSafeInteger(cents))throw Error('Montant invalide.');
+      await Hybrid.reserve({kind,targetId,date,pocketId:f.get('pocketId'),cents},Number(e.target.dataset.revision));
+      location.reload();return;
+    }
+    if(e.target.id==='h2Move'){ e.preventDefault();return h2Save(e.target,new FormData(e.target));}
+    if(e.target.id==='h2Restore'){
+      e.preventDefault();
+      const file=new FormData(e.target).get('file');
+      if(!file?.size || file.size>10*1024*1024)throw Error('Fichier absent ou trop volumineux.');
+      await window.ORION_HYBRID_APP.restore(await file.text());
+      location.reload();return;
+    }
     e.preventDefault();
     const fd = new FormData(e.target);
+    if(e.target.id==='rc4ReleaseForm'){
+      const chosen=String(fd.get('destination')??'');
+      const option=/^\d+$/.test(chosen)?releasePlan?.options[Number(chosen)]:null;
+      if(fd.get('confirmed')!=='on'||!option)throw Error('Confirme la destination et le montant du plan.');
+      const amountCents=rc2Money(fd.get('amount'));
+      if(!confirm('Confirmer '+eur(amountCents/100)+'/mois pour « '+option.name+' », sans mouvement d’argent ?'))return;
+      return h3NativeWrite({kind:'rc4-release-plan',creditId:e.target.dataset.credit,destination:option.kind,targetId:option.targetId,amountCents});
+    }
+    if(e.target.id==='rc2CreditNew')return h3NativeWrite({kind:'rc-credit-new',name:String(fd.get('name')).trim(),amountCents:rc2Money(fd.get('amount')),date:fd.get('date'),count:Number(fd.get('count'))});
+    if(['rc2CreditPay','rc2CreditReverse'].includes(e.target.id)){
+      const reversing=e.target.id==='rc2CreditReverse';
+      const event={kind:reversing?'reversal':'payment',id:crypto.randomUUID(),date:fd.get('date'),bankRef:fd.get('bank').trim(),lenderRef:fd.get('lender').trim()};
+      if(reversing)event.of=fd.get('of');
+      else{
+       if(fd.get('confirmed')!=='on')throw Error('Confirme le débit et l’imputation.');
+       event.mode=fd.get('mode');event.cashCents=rc2Money(fd.get('cash'));event.feeCents=rc2Money(fd.get('fees'));event.interestCents=rc2Money(fd.get('interest'));
+       event.allocations=[...fd].filter(([k,v])=>k.startsWith('alloc:')&&v!==''&&Number(v)>0).map(([k,v])=>({dueId:k.slice(6),cents:rc2Money(v)}));
+      }
+      if(!confirm(reversing?'Confirmer le retour intégral des fonds ? Les échéances imputées redeviendront dues.':'Enregistrer ce débit et l’imputation indiquée ?'))return;
+      return h3NativeWrite({kind:'rc-credit-post',id:e.target.dataset.credit,event});
+    }
+    if(e.target.id==='openingForm' && hybridProjection){
+      const raw=String(fd.get('amount')??'');
+      const match=/^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(raw);
+      const n=match ? (match[1]?-1:1)*(Number(match[2])*100+Number((match[3]||'').padEnd(2,'0'))) : NaN;
+      if(!Number.isSafeInteger(n))throw Error('Saisis un solde avec deux décimales au maximum.');
+      return h3NativeWrite({kind:'opening',month:key(),amountCents:n});
+    }
     if(e.target.id==='openingForm'){const amount=Number(fd.get('amount'));if(!Number.isFinite(amount))throw Error('Solde de départ invalide.');monthObj().meta={...monthObj().meta,openingBalance:Core.money(amount),balanceConfirmed:true};saveBudget();closeSheet();render();return;}
-    if(e.target.id==='envelopesForm'){const limits={};for(const [k,v]of fd.entries()){if(v==='')continue;if(!Number.isFinite(+v)||+v<0)throw Error('Limite de catégorie invalide.');limits[k]=Core.money(v);}monthObj().meta={...monthObj().meta,categoryBudgets:limits};saveBudget();closeSheet();render();return;}
+    if(e.target.id==='a33BirthdayReserve') return a33BirthdayPreview(fd);
+    if(e.target.id==='a31RepaymentForm') return a31RepaymentPreview(e.target,fd);
+    if(e.target.id==='rc2Series'){
+      const ending=e.target.dataset.ending==='yes', a={kind:ending?'rc-series-end':'rc-series-edit',id:e.target.dataset.series,from:fd.get('from')};
+      if(!ending)Object.assign(a,{name:fd.get('name'),amountCents:rc2Money(fd.get('amount')),cat:fd.get('cat'),dueDay:Number(fd.get('day'))});
+      if(!confirm(ending?'Arrêter seulement les échéances futures à partir du mois choisi ?':'Créer la suite de cette série à partir du mois choisi sans modifier le passé ?'))return;
+      return h3NativeWrite(a);
+    }
+    if(e.target.id==='categoryForm'&&hybridProjection)return h3NativeWrite({kind:'rc-category-add',name:fd.get('name')});
+    if(e.target.id==='a32RenameCategory'&&hybridProjection)return h3NativeWrite({kind:'rc-category-rename',id:fd.get('categoryId'),name:fd.get('name')});
+    if(['rcRecurring','rcRecurringPlan'].includes(e.target.id)){
+      const a={kind:fd.get('kind'),id:fd.get('ruleId'),from:fd.get('from')}, until=fd.get('until');
+      if(a.kind==='rc-pause'&&until)a.until=until;
+      if(a.kind==='rc-resume')a.pauseFrom=fd.get('pauseFrom');
+      return h3NativeWrite(a);
+    }
+    if(e.target.id==='rcCarry')return h3NativeWrite({kind:'rc-carry',id:fd.get('categoryId'),source:fd.get('source'),from:fd.get('from')});
+    if(e.target.id==='envelopesForm' && hybridProjection){
+      const items=[], ids=new Set();
+      for(const [id,value] of fd){
+        if(!Object.hasOwn(CATS,id)||!RcRules.selectable(id,extra)||ids.has(id))throw Error('Catégorie non modifiable.');
+        ids.add(id);
+        const m=/^(\d+)(?:\.(\d{1,2}))?$/.exec(value);
+        if(value!==''&&!m)throw Error('Limite invalide.');
+        items.push({id,cents:value===''?null:Number(m[1])*100+Number((m[2]||'').padEnd(2,'0'))});
+      }
+      return h3NativeWrite({kind:'rc-limits',month:key(),items});
+    }
+    if(e.target.id==='envelopesForm'){
+      const m=budget.monthlyData[key()]||{income:[],expenses:[],savings:{paid:false,amount:0,date:''},meta:{generated:true}};
+      const limits={...(m.meta?.categoryBudgets||{})};
+      for(const [k,v]of fd.entries()){
+        if(!Object.hasOwn(CATS,k))throw Error('Catégorie invalide.');
+        if(v===''){delete limits[k];continue;}
+        if(!Number.isFinite(+v)||+v<0||!Number.isSafeInteger(Core.cents(+v)))throw Error('Limite de catégorie invalide.');
+        limits[k]=Core.money(v);
+      }
+      m.meta={...m.meta,categoryBudgets:limits};budget.monthlyData[key()]=m;saveBudget();closeSheet();render();return;
+    }
+    if(e.target.id==='a32CopyLimits'){
+      const sourceMonth=key(), next=fd.get('destination');
+      const cutoff=sourceMonth>svRealKey()?sourceMonth:svRealKey();
+      if(fd.get('sourceMonth')!==sourceMonth||!Array.from({length:12},(_,i)=>monthKeyAdd(cutoff,i+1)).includes(next))throw Error('Mois source ou destination invalide. Aucune reconduction appliquée.');
+      const source=budget.monthlyData[sourceMonth]?.meta?.categoryBudgets||{};
+      const m=budget.monthlyData[next]||{income:[],expenses:[],savings:{paid:false,amount:0,date:''},meta:{generated:true}};
+      const limits={...(m.meta?.categoryBudgets||{})};
+      const selected=[...new Set(fd.getAll('category'))];
+      if(!selected.length)return closeSheet();
+      const clashes=selected.filter(id=>Object.hasOwn(CATS,id)&&Object.hasOwn(limits,id));
+      if(clashes.length)throw Error('Limites déjà définies : '+clashes.map(id=>CATS[id]).join(', ')+'. Décoche ces catégories ou change de mois. Aucune limite copiée.');
+      for(const id of selected){
+        if(!Object.hasOwn(CATS,id)||!Object.hasOwn(source,id)||!Number.isFinite(source[id])||source[id]<0||!Number.isSafeInteger(Core.cents(source[id])))throw Error('Limites invalides. Aucune reconduction appliquée.');
+        limits[id]=source[id];
+      }
+      m.meta={...m.meta,categoryBudgets:limits};budget.monthlyData[next]=m;saveBudget();closeSheet();render();return;
+    }
+    if(e.target.id==='a32Occurrence'){
+      const matches=(budget.recurringTemplates||[]).filter(x=>x.id===fd.get('template'));
+      const t=matches.length===1 ? matches[0] : null;
+      const k=fd.get('period'), end=fd.get('until')||k, op=fd.get('operation');
+      if(!t||num(t.installments)>0||t.freq==='once'||!['pause','resume'].includes(op))
+        throw Error('Cette règle ne peut pas être modifiée ici.');
+      const periods=a33OccurrencePeriods(t), subset=periods.filter(m=>m>=k&&m<=end);
+      if(!periods.includes(k)||!periods.includes(end)||end<k||subset.some(m=>a33OccurrenceBusy(t,m)))
+        throw Error('Choisis une période future sans opération déjà enregistrée. Aucun changement appliqué.');
+      const skip=t.skipMonths||[];
+      const updated=op==='pause'?[...skip,...subset.filter(m=>!skip.includes(m))]:skip.filter(m=>!subset.includes(m));
+      if(updated.length!==skip.length){t.skipMonths=updated;saveBudget();}
+      return a31RecurringSheet();
+    }
+    if(e.target.id==='a32RenameCategory'){
+      const c=(extra.categories||[]).find(c=>c.id===fd.get('categoryId'));
+      const name=String(fd.get('name')||'').trim();
+      if(!c||Object.hasOwn(BASE_CATS,c.id)||!name||name.length>60||/[<>]/.test(name)||
+        Object.entries(CATS).some(([id,n])=>id!==c.id&&String(n).toLocaleLowerCase()===name.toLocaleLowerCase()))throw Error('Nom de catégorie invalide ou déjà utilisé.');
+      c.name=name;refreshCategories();saveExtra();return envelopesSheet();
+    }
     if(e.target.id==='categoryForm'){const name=(fd.get('name')||'').trim();if(!name || /[<>]/.test(name))throw Error('Choisis un nom de catégorie sans balise HTML.');if(Object.values(CATS).some(n=>n.toLocaleLowerCase()===name.toLocaleLowerCase()))throw Error('Cette catégorie existe déjà.');extra.categories=extra.categories||[];extra.categories.push({id:uid('perso'),name});refreshCategories();saveExtra();envelopesSheet();return;}
-    if (e.target.id === 'txForm') return saveTx(fd);
+    if (e.target.id === 'txForm') return hybridProjection ? h4CreateExpense(fd) : saveTx(fd);
     if (e.target.id === 'emojiFreeForm') { setExpenseEmoji(fd.get('etype'), fd.get('eidx'), (fd.get('emoji') || '').trim()); return; }
     if (e.target.id === 'reportForm') { reportExpenseTo(fd.get('idx'), fd.get('date')); return; }
     if (e.target.id === 'eventForm') { const i = fd.get('idx'); const o = { id: (i !== '' && extra.events[+i]?.id) || uid('ev'), name: (fd.get('name') || '').trim(), emoji: Core.validateIcon((fd.get('emoji') || '🎉').trim() || '🎉'), date: fd.get('date'), amount: num(fd.get('amount')), note: (fd.get('note') || '').trim() }; if (i === '') extra.events.push(o); else extra.events[+i] = o; saveExtra(); syncCalendarExpenses(); closeSheet(); render(); toast(o.amount > 0 ? 'Événement enregistré · dépense synchronisée' : 'Événement enregistré'); return; }
@@ -3371,7 +5160,7 @@
       saveBudget();closeSheet();render();return;
     }
     if (e.target.id === 'exchangeForm') { const i = fd.get('idx'); const o = { name: fd.get('name').trim(), amount: num(fd.get('amount')), note: fd.get('note'), done: fd.get('done') === 'on' }; i === '' ? extra.exchanges.push(o) : extra.exchanges[+i] = o; saveExtra(); closeSheet(); render(); return; }
-    if (e.target.id === 'periodForm') { if(!Number.isInteger(+fd.get('year'))||+fd.get('year')<1900||+fd.get('year')>2200)throw Error('Année invalide.'); month = +fd.get('month'); year = +fd.get('year'); saveBudget(); closeSheet(); render(); return; }
+    if (e.target.id === 'periodForm') { if(!Number.isInteger(+fd.get('year'))||+fd.get('year')<1900||+fd.get('year')>2200)throw Error('Année invalide.'); month = +fd.get('month'); year = +fd.get('year'); if(!hybridReadOnly)saveBudget(); closeSheet(); render(); return; }
     if (e.target.id === 'importForm') {
       const f=fd.get('file');if(!f||!f.size)throw Error('Choisis un fichier de sauvegarde.');
       if(f.size>20*1024*1024)throw Error('Ce fichier dépasse 20 Mo. Aucune donnée remplacée.');
@@ -3391,8 +5180,11 @@
   }));
 
   document.addEventListener('change', guard(e => {
-    if (e.target.id === 'mSel') { month = +e.target.value; saveBudget(); render(); }
-    if (e.target.id === 'ySel') { year = +e.target.value; saveBudget(); render(); }  }));
+    if (e.target.id === 'mSel') { month = +e.target.value; if(!hybridReadOnly)saveBudget(); render(); }
+    if (e.target.id === 'ySel') { year = +e.target.value; if(!hybridReadOnly)saveBudget(); render(); }
+    if(e.target.matches('[data-rm-annual-year]')){const y=Number(e.target.value);if(Number.isInteger(y)&&y>=1900&&y<=+actualMonthKey().slice(0,4)){rmAnnualYear=y;render();}return;}
+    if (e.target.closest('[data-an2-year]')) { anYear = +e.target.value; render(); return; }
+    if (e.target.closest('[data-an2-compare]')) { anCompare = e.target.checked; render(); return; }  }));
 
   // Swipe tactile léger sur une ligne de dépense (raccourci ; toutes les actions
   // restent accessibles via la fiche). Gauche = payer/annuler, droite = reporter.
@@ -3422,9 +5214,10 @@
 
   // Persiste les identifiants/migrations additives (anniversaires, événements, alertes),
   // puis synchronise leurs éventuelles dépenses liées sans toucher aux historiques manuels.
-  saveExtra();
-  syncCalendarExpenses();
+  if (!hybridReadOnly) { saveExtra(); syncCalendarExpenses(); }
+  Hybrid?.finishBoot();
   render();
+  if (!hybridReadOnly) {
   window.ORION_REMINDER_STATE=()=> {
     const settings=clone(notificationSettings()),items=[];
     const start=new Date();start.setHours(0,0,0,0);const end=new Date(start);end.setDate(end.getDate()+60);
@@ -3440,6 +5233,7 @@
   setTimeout(() => maybeNotifyUpcomingExpenses(false), 900);
   window.addEventListener('focus', () => maybeNotifyUpcomingExpenses(false));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') maybeNotifyUpcomingExpenses(false); });
+  }
   } catch(error) {
     console.error('Budget Orion : ouverture interrompue',error);
     const view=document.getElementById('view');view.replaceChildren();

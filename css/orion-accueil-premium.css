@@ -1,0 +1,82 @@
+/* ORION — Accueil Premium (LOT 01). Styles scopés sous .acc-premium : n'affectent aucun autre onglet.
+   Transposition fidèle du prototype validé ORION Accueil Premium V1. */
+.acc-premium{max-width:440px;margin:auto;padding:12px;display:grid;gap:12px;color:#143B2E;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+.acc-premium h1,.acc-premium h2,.acc-premium p{margin:0}
+.acc-premium h1{font-size:23px}
+.acc-premium h2{font-size:18px;font-weight:650}
+.acc-premium small{color:#62776C;font-size:11px}
+.acc-premium .acc-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+.acc-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.acc-month{font:inherit;border:1px solid #dce9e2;border-radius:12px;background:#fff;color:#087454;padding:9px;font-weight:600;cursor:pointer}
+
+.acc-hero{background:#096348;color:#fff;padding:16px;border-radius:22px;display:grid;gap:10px}
+.acc-hero p{color:#D1E9DD}
+.acc-hero-i{background:none;border:0;color:#D1E9DD;font-size:16px;cursor:pointer;padding:0;line-height:1}
+.acc-amount{font-size:32px;font-weight:650;letter-spacing:-.7px}
+.acc-amount-confirm{font-size:30px}
+.acc-hero-btn{background:#ffffff18;color:#fff;border:1px solid #ffffff55;border-radius:12px;padding:9px;font:inherit;font-weight:600;cursor:pointer;justify-self:start}
+
+.acc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.acc-card{background:#fff;border-radius:20px;padding:12px;display:grid;gap:10px;text-align:left}
+.acc-metric{border-radius:16px;gap:4px;border:0;font:inherit;cursor:pointer}
+.acc-metric strong{font-size:21px;font-weight:650}
+.acc-mlabel{color:#52685E;font-weight:500;display:flex;align-items:center;gap:6px}
+.acc-ico{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:9px;background:#E5F6ED;color:#087454;font-size:14px}
+
+.acc-events{display:grid}
+.acc-event{display:flex;align-items:center;gap:8px;padding:8px 0;border:0;background:none;width:100%;text-align:left;font:inherit;cursor:pointer}
+.acc-event+.acc-event{border-top:1px solid #E5EDE8}
+.acc-ev-ico{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:12px;flex-shrink:0;font-size:18px;background:#E5F6ED;color:#087454}
+.acc-ev-ico.perso{background:#FCE7F0;color:#D94C86}
+.acc-ev-desc{flex:1;min-width:0}
+.acc-ev-desc strong{font-weight:600;display:block}
+.acc-ev-when{display:block;font-weight:600;color:#087454}
+.acc-ev-when.pink{color:#D94C86}
+.acc-ev-amt{font-weight:650;white-space:nowrap}
+.acc-ev-amt.pink{color:#D94C86}
+
+.acc-link{border:0;background:none;padding:0;color:#087454;font:inherit;font-weight:600;cursor:pointer}
+.acc-moreev{display:block;margin-top:4px;text-align:center}
+.acc-empty{color:#62776C;font-size:12px;padding:6px 0}
+
+.acc-donutrow{align-items:center}
+.acc-donut{flex-shrink:0}
+.acc-legend{flex:1;display:grid;gap:9px;font-size:12px}
+.acc-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+
+.acc-seg{display:flex;background:#edf2ef;border-radius:12px;padding:3px;gap:3px}
+.acc-seg button{flex:1;border:0;background:transparent;font-size:12px;font:inherit;padding:6px;border-radius:9px;cursor:pointer;color:#52685E}
+.acc-seg button.active{background:#fff;box-shadow:0 1px 3px #0001;color:#143B2E;font-weight:600}
+.acc-forecast{font-size:26px;color:#096348;font-weight:650}
+.acc-traj{display:block}
+
+.acc-advice{background:#DFF1E8}
+.acc-advice h2{color:#07543D}
+.acc-advice.lvl-critical{background:#FDECEF}
+.acc-advice.lvl-critical h2{color:#C0344F}
+
+/* Responsive : conserve l'identité, sans débordement. En largeur PC, grille 2 colonnes. */
+@media(min-width:800px){
+  .acc-premium{max-width:850px;grid-template-columns:1fr 1fr;align-items:start}
+  .acc-head,.acc-advice{grid-column:1/-1}
+}
+
+
+/* RC5 · Support étroit, repères visuels et légende ouvrable. */
+.acc-premium{gap:10px;padding:8px 6px}
+.acc-premium .acc-hero{gap:7px;border-radius:22px;padding:14px}
+.acc-premium .acc-hero-i{inline-size:44px;block-size:44px;margin:-9px -9px -9px 0}
+.acc-premium .acc-hero-btn,.acc-premium .acc-link,.acc-premium .acc-seg button{min-block-size:44px}
+.acc-premium .acc-metric{padding:9px 11px;min-width:0}
+.acc-premium .acc-metric strong{font-size:clamp(16px,5vw,21px);overflow-wrap:anywhere;line-height:1.14;font-variant-numeric:tabular-nums}
+.acc-premium .acc-event{min-block-size:44px}
+.acc-premium .acc-ev-when{background:none;color:#087454}
+.acc-premium .acc-ev-when.pink,.acc-premium .acc-ev-amt.pink{color:#9f305c}
+.acc-premium .acc-donut{inline-size:clamp(90px,29vw,116px);height:auto}
+.acc-premium .acc-legend{gap:2px;min-width:0}
+.acc-premium .acc-legend-item{min-height:44px;width:100%;padding:3px 4px;border:0;background:none;border-radius:8px;text-align:left;color:inherit;font:inherit}
+.acc-premium .acc-legend-item[aria-pressed=true]{background:#e9f3ed}
+.acc-premium .acc-legend-item span{min-width:0;overflow-wrap:anywhere}
+.acc-premium .acc-legend-item b{white-space:nowrap}
+.acc-premium .acc-donut-detail{background:#e9f3ed;color:#07543d;padding:8px;border-radius:8px}
