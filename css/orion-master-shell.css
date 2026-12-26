@@ -247,3 +247,21 @@ body:has(#app){background:var(--master-bg);color:var(--master-ink);}
 #app #view .master-expenses .exp-tabs .exp-tab {flex:0 0 auto;min-width:72px;}
 #app #view .master-expenses .exp-tab .tt{color:#52635b;font-size:clamp(12px,4vw,15px);font-weight:740;}
 #app #view .master-expenses .exp-tab.active .tt{color:#111614;font-weight:820;}
+
+/* Sélecteur de période isolé : palette et géométrie de la référence V1 accessible. */
+#app .orion-period-card[hidden],#app .orion-period-card [hidden]{display:none!important}
+#app .orion-period-card {width:min(100%,560px);margin:7px auto 5px;padding:12px;background:#fff;border-radius:16px;color:#143B2E;box-sizing:border-box}
+.period-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#app .orion-period-card button,#sheet .orion-period-picker button{font:inherit;cursor:pointer;border:0;border-radius:12px;min-height:44px;color:#096348;background:#EDF5F1;box-sizing:border-box}
+#app .orion-period-card button:focus-visible,#sheet .orion-period-picker button:focus-visible{outline:2px solid #087454;outline-offset:2px}
+#app .orion-period-card .period-arrow,#sheet .orion-period-picker .period-arrow{font-size:28px;width:48px;min-height:48px;flex:none;padding:0;line-height:1}
+#app .orion-period-card .period-open{flex:1;min-width:0;background:#fff;text-align:center;padding:0 4px;line-height:1.15}
+.period-open strong{display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;font-size:clamp(16px,5vw,23px);margin:0;color:#143B2E}.period-open strong span{display:inline;font:inherit;color:inherit}.period-open .period-chevron{font-size:16px;color:#65776E}
+.period-status{text-align:center;background:#E1F3E9;color:#087454;padding:9px;border-radius:12px;font-size:14px;margin-top:8px}.period-status.past{background:#FAF0DB;color:#91621E}
+#app .orion-period-card .period-return,#sheet .orion-period-picker .period-return{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:8px;background:transparent;border:0;color:#096348;padding:8px}
+#sheet .orion-period-picker .period-months{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0}
+#sheet .orion-period-picker .period-months button{position:relative;display:flex;align-items:center;justify-content:center;text-align:center;min-height:54px;color:#143B2E;padding:8px 2px;font-size:clamp(12px,3.8vw,16px);overflow-wrap:anywhere}
+#sheet .orion-period-picker .period-months .current::after{content:"";position:absolute;bottom:5px;left:calc(50% - 3px);width:6px;height:6px;border-radius:50%;background:#087454}#sheet .orion-period-picker .period-months .current.selected::after{background:white}
+#sheet .orion-period-picker .period-months .selected{background:#096348;color:white}
+#sheet .orion-period-picker [data-period-display]{background:#096348;color:white;min-height:48px;font-weight:700}
+#app .orion-period-card button:disabled,#sheet .orion-period-picker button:disabled{opacity:.45;cursor:default}

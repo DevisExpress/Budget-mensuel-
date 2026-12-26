@@ -876,7 +876,42 @@
   /* ---------------------------------------------------------------------
      9. RENDU — en-tête, navigation
      ------------------------------------------------------------------- */
-  function setTitle(t, showPeriod = true) { $('#title').textContent = t; $('#periodBtn').style.display = showPeriod ? '' : 'none'; $('#periodBtn').textContent = `${ML[month]} ${year}⌄`; }
+  function realPeriod() { const n=new Date(); return {year:n.getFullYear(),month:n.getMonth()}; }
+  function syncPeriodCard() {
+    const now=realPeriod(), delta=(year-now.year)*12+month-now.month;
+    $('#periodMonth').textContent=ML[month]; $('#periodYear').textContent=year;
+    $('#periodBtn').setAttribute('aria-label',`Choisir la période : ${ML[month]} ${year}`);
+    const status=$('#periodStatus'); status.classList.toggle('past',delta!==0);
+    status.textContent=delta===0?'● Mois actuel':delta<0?'◷ Consultation d’un mois passé':'◷ Consultation d’un mois futur';
+    $('[data-period-current]').hidden=delta===0;
+    $('[data-period-shift="-1"]').disabled=year===1900&&month===0;
+    $('[data-period-shift="1"]').disabled=year===2200&&month===11;
+  }
+  function setTitle(t, showPeriod = true) { $('#title').textContent=t; $('#orionPeriod').hidden=!showPeriod; syncPeriodCard(); }
+  // Reuse the historic validated navigation path; previewing the picker does not touch the budget.
+  function applyPeriod(y,m,close=false) {
+    if(!Number.isInteger(y)||y<1900||y>2200||!Number.isInteger(m)||m<0||m>11)throw Error('Période invalide.');
+    if(close)closeSheet();
+    if(y===year&&m===month){syncPeriodCard();return;}
+    year=y;month=m;saveBudget();render();
+  }
+  function drawPeriodDraft() {
+    const f=$('#periodForm');if(!f)return;
+    const y=Number(f.elements.year.value),m=Number(f.elements.month.value),now=realPeriod();
+    f.querySelector('[data-period-year-label]').textContent=y;
+    f.querySelector('[data-period-year-step="-1"]').disabled=y<=1900;
+    f.querySelector('[data-period-year-step="1"]').disabled=y>=2200;
+    f.querySelectorAll('[data-period-month]').forEach((b,i)=>{
+      b.setAttribute('aria-pressed',String(i===m));b.classList.toggle('selected',i===m);
+      b.classList.toggle('current',y===now.year&&i===now.month);
+      b.toggleAttribute('aria-current',y===now.year&&i===now.month);if(y===now.year&&i===now.month)b.setAttribute('aria-current','date');
+    });
+    f.querySelector('[data-period-display]').textContent=`Afficher ${ML[m].toLowerCase()} ${y}`;
+  }
+  function openPeriodPicker(){
+    openSheet('Choisir la période',`<form class="form orion-period-picker" id="periodForm"><input type="hidden" name="month" value="${month}"><input type="hidden" name="year" value="${year}"><div class="period-row"><button type="button" class="period-arrow" data-period-year-step="-1" aria-label="Année précédente">‹</button><strong data-period-year-label aria-live="polite"></strong><button type="button" class="period-arrow" data-period-year-step="1" aria-label="Année suivante">›</button></div><div class="period-months">${ML.map((n,i)=>`<button type="button" data-period-month="${i}" aria-label="${n}">${n}</button>`).join('')}</div><button type="button" class="period-return" data-period-current><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="M12 14h.01"/></svg><span>Revenir au mois actuel</span></button><button class="action" type="submit" data-period-display></button></form>`);
+    drawPeriodDraft();
+  }
   function navActive() { $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); }
   function updateBadge() { const c = upcomingExpenses().filter(r => { const d = daysUntilDate(r.dueDate); return d != null && d >= 0 && d <= 7; }).length; $('#bellBadge').hidden = !c; $('#bellBadge').textContent = c; }
 
@@ -3269,6 +3304,10 @@
     }
 
     const f = e.target.closest('[data-filter]'); if (f) { txFilter = f.dataset.filter; render(); return; }
+    const periodShift=e.target.closest('[data-period-shift]');if(periodShift){const i=year*12+month+Number(periodShift.dataset.periodShift);return applyPeriod(Math.floor(i/12),((i%12)+12)%12);}
+    const periodYearStep=e.target.closest('[data-period-year-step]');if(periodYearStep){const f=$('#periodForm'),y=Number(f.elements.year.value)+Number(periodYearStep.dataset.periodYearStep);if(y>=1900&&y<=2200){f.elements.year.value=y;drawPeriodDraft();}return;}
+    const periodDraftMonth=e.target.closest('[data-period-month]');if(periodDraftMonth){$('#periodForm').elements.month.value=periodDraftMonth.dataset.periodMonth;drawPeriodDraft();return;}
+    if(e.target.closest('[data-period-current]')){const n=realPeriod();return applyPeriod(n.year,n.month,!!$('#periodForm'));}
     const sh = e.target.closest('[data-shift]'); if (sh) { month += +sh.dataset.shift; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } saveBudget(); render(); return; }
 
     if (e.target.closest('[data-export]')) return exportData();
@@ -3281,7 +3320,11 @@
     const inf = e.target.closest('[data-info]'); if (inf) return info(inf.dataset.info);
   }));
 
-  $('#periodBtn').addEventListener('click', guard(() => openSheet('Choisir la période', `<form class="form" id="periodForm"><label>Mois<select name="month">${ML.map((x, i) => `<option value="${i}" ${i === month ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>Année<input name="year" type="number" min="1900" max="2200" value="${year}"></label><button class="action">Afficher</button></form>`)));
+  $('#periodBtn').addEventListener('click', guard(openPeriodPicker));
+  function refreshPeriodNow(){if(!document.hidden){const label=$('#periodStatus').textContent;const now=realPeriod(),delta=(year-now.year)*12+month-now.month;const expected=delta===0?'● Mois actuel':delta<0?'◷ Consultation d’un mois passé':'◷ Consultation d’un mois futur';if(label!==expected){syncPeriodCard();drawPeriodDraft();}}}
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncPeriodCard();drawPeriodDraft();}});
+  window.addEventListener('focus',()=>{syncPeriodCard();drawPeriodDraft();});
+  window.setInterval(refreshPeriodNow,60000);
   $('#sheetClose').onclick = closeSheet;
   $('#overlay').onclick = closeSheet;
   document.addEventListener('keydown', e => {
@@ -3384,7 +3427,7 @@
       saveBudget();closeSheet();render();return;
     }
     if (e.target.id === 'exchangeForm') { const i = fd.get('idx'); const o = { name: fd.get('name').trim(), amount: num(fd.get('amount')), note: fd.get('note'), done: fd.get('done') === 'on' }; i === '' ? extra.exchanges.push(o) : extra.exchanges[+i] = o; saveExtra(); closeSheet(); render(); return; }
-    if (e.target.id === 'periodForm') { if(!Number.isInteger(+fd.get('year'))||+fd.get('year')<1900||+fd.get('year')>2200)throw Error('Année invalide.'); month = +fd.get('month'); year = +fd.get('year'); saveBudget(); closeSheet(); render(); return; }
+    if (e.target.id === 'periodForm') { return applyPeriod(Number(fd.get('year')),Number(fd.get('month')),true); }
     if (e.target.id === 'importForm') {
       const f=fd.get('file');if(!f||!f.size)throw Error('Choisis un fichier de sauvegarde.');
       if(f.size>20*1024*1024)throw Error('Ce fichier dépasse 20 Mo. Aucune donnée remplacée.');

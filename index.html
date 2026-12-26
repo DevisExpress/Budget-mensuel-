@@ -34,7 +34,12 @@
       <button type="button" class="bell master-top-control" id="bellBtn" aria-label="Notifications"><svg class="master-icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3Zm5 3a2 2 0 0 0 4 0"/></svg><span id="bellBadge" hidden></span></button>
     </div>
     <p class="master-tagline">Ton argent, ton avenir, tes décisions.</p>
-    <div class="master-page-row"><h1 id="title">Budget Orion</h1><button type="button" id="periodBtn" class="period-pill">Août 2026⌄</button></div>
+    <div class="master-page-row"><h1 id="title">Budget Orion</h1></div>
+    <section id="orionPeriod" class="orion-period-card" aria-label="Période affichée" hidden>
+      <div class="period-row"><button type="button" class="period-arrow" data-period-shift="-1" aria-label="Mois précédent">‹</button><button type="button" id="periodBtn" class="period-open" aria-haspopup="dialog"><strong><span id="periodMonth"></span> <span id="periodYear"></span><span class="period-chevron" aria-hidden="true">⌄</span></strong></button><button type="button" class="period-arrow" data-period-shift="1" aria-label="Mois suivant">›</button></div>
+      <div id="periodStatus" class="period-status" aria-live="polite"></div>
+      <button type="button" class="period-return" data-period-current hidden><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="M12 14h.01"/></svg><span>Revenir au mois actuel</span></button>
+    </section>
   </header>
   <main id="view"></main>
   <nav class="nav" id="nav" aria-label="Navigation principale">
