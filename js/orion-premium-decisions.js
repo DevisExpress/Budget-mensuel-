@@ -56,7 +56,7 @@ function getEligibleOptions(input){
 }
 function mountSimulator(parent,input,result){
   const panel=add(parent,'section',null,'op-card op-decisions');panel.dataset.opSimulator='';
-  add(panel,'h3','Et si… ?','op-module-title');
+  add(panel,'h3','Et si je prenais cette décision ?','op-module-title');
   add(panel,'p','Teste les conséquences avant d’agir.','op-module-note');
   const form=add(panel,'form',null,'op-decision-form');
   const tabs=add(form,'fieldset',null,'op-decision-modes');
@@ -69,9 +69,6 @@ function mountSimulator(parent,input,result){
   }
   const amount=field(form,'Montant en euros');
   amount.input.type='text';amount.input.inputMode='decimal';amount.input.autocomplete='off';amount.input.maxLength=18;amount.input.placeholder='Ex. : 100';
-  const slider=field(form,'Ajuster le montant simulé');
-  slider.input.type='range';slider.input.min='0';slider.input.max='2000';slider.input.step='10';slider.input.value='0';
-  slider.input.setAttribute('aria-valuetext',money(0));
   const reduce=add(form,'div',null,'op-reduction-fields');reduce.hidden=true;
   const reduction=field(reduce,'Quelle dépense peux-tu réduire ?','select').input;
   const flexLabel=add(reduce,'label',null,'op-flex-confirm'),flex=add(flexLabel,'input');
@@ -96,7 +93,6 @@ function mountSimulator(parent,input,result){
   }
   function choose(next){
     kind=next;
-    slider.item.hidden=kind==='reduce';
     date.item.hidden=kind!=='unexpected-expense'&&kind!=='added-income';date.input.disabled=date.item.hidden;
     reduce.hidden=kind!=='reduce';reduction.disabled=reduce.hidden;flex.disabled=reduce.hidden;
     for(const n of [amount.input,date.input,reduction])n.removeAttribute('aria-invalid');
@@ -121,11 +117,10 @@ function mountSimulator(parent,input,result){
     summary.textContent='Solde le plus bas prévu sur '+days+' jours';
     for(const n of [amount.input,date.input,reduction])n.removeAttribute('aria-invalid');
     let next=null, extra='';
-    function show(){grid.replaceChildren();resultCard(grid,'Avant simulation',base);resultCard(grid,'Après simulation',next);}
+    function show(){grid.replaceChildren();resultCard(grid,'Sans cette décision',base);resultCard(grid,'Avec cette décision',next);}
     if(!raw){show();statusText('','Indique un montant pour comparer. Aucune donnée modifiée.');return;}
     const amountValue=digitAmount(raw);
     if(amountValue===null){amount.input.setAttribute('aria-invalid','true');show();statusText('Montant à vérifier','Indique un montant supérieur à zéro, avec deux décimales au maximum.');return;}
-    if(!result.known){show();statusText('Solde à confirmer','Confirme ton solde dans l’accueil avant d’estimer cette décision. Aucune donnée modifiée.');return;}
     const delay=date.item.hidden?'':date.input.value.trim();
     if(delay&&(!/^\d{1,2}$/.test(delay)||Number(delay)>90)){date.input.setAttribute('aria-invalid','true');show();statusText('Délai à vérifier','Indique un nombre de jours entre 0 et 90.');return;}
     try{
@@ -169,21 +164,7 @@ function mountSimulator(parent,input,result){
     statusText(title,subtitle+extra+'Aucune donnée modifiée.',worse);
   }
   Object.entries(modesById).forEach(([id,b])=>b.addEventListener('change',()=>{if(b.checked)choose(id);}));
-  amount.input.addEventListener('input',()=>{
-    const value=digitAmount(amount.input.value);
-    if(value!==null || !amount.input.value.trim()){
-      slider.input.value=String(Math.min(2000,value??0));
-      slider.input.setAttribute('aria-valuetext',money(Number(slider.input.value)));
-    }
-    render();
-  });
-  slider.input.addEventListener('input',()=>{
-    const value=Number(slider.input.value);
-    slider.input.setAttribute('aria-valuetext',money(value));
-    amount.input.value=value?String(value):'';
-    render();
-  });
-  date.input.addEventListener('input',render);
+  for(const n of [amount.input,date.input])n.addEventListener('input',render);
   for(const n of [flex,duration.input])n.addEventListener('change',render);
   reduction.addEventListener('change',()=>{flex.checked=false;render();});
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();render();});

@@ -215,11 +215,11 @@
 /* The master masthead and the three real tabs already orient the user.
    Keep the page heading for screen readers; the month remains in the Bilan
    method control (it opens the existing period sheet). */
-#app:has(#orionAnalyseBilan:not([hidden]) .op-dashboard) > .top.orion-master-top > .master-page-row{
+#app:has(.op-dashboard) > .top.orion-master-top > .master-page-row{
   position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
   margin:0;padding:0;white-space:nowrap
 }
-#app:has(#orionAnalyseBilan:not([hidden]) .op-dashboard) > .top.orion-master-top > .master-page-row .period-pill{display:none}
+#app:has(.op-dashboard) > .top.orion-master-top > .master-page-row .period-pill{display:none}
 .op-details > summary,.op-simulation-settings > summary,.op-legacy-analysis > summary{
   display:flex;align-items:center;gap:7px;list-style:none
 }
@@ -232,57 +232,3 @@
   border-bottom:1.7px solid currentColor;transform:rotate(-45deg);margin-right:1px
 }
 :is(.op-details,.op-simulation-settings,.op-legacy-analysis)[open] > summary::before{transform:rotate(45deg)}
-
-/* RC5 — vues séparées et proportions du LOT 05 documenté. */
-.op-analysis-switch{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;max-width:595px;
-  width:100%;margin:0 auto 9px;padding:3px;border:1px solid #dce9e1;border-radius:14px;background:#f5f8f6;
-}
-.op-analysis-switch button{
-  min-height:44px;padding:4px 5px;border:0;border-radius:10px;background:transparent;
-  font:inherit;font-size:13px;font-weight:620;color:#425f52;line-height:1.2;
-}
-.op-analysis-switch button[aria-pressed=true]{background:white;color:#07543d;box-shadow:0 1px 3px #07543d18;font-weight:720}
-.op-analysis-switch button:focus-visible{outline:2px solid #096348;outline-offset:2px}
-#orionAnalyseAnnuelle[hidden],#orionAnalyseBilan[hidden]{display:none!important}
-#orionAnalyseAnnuelle,#orionAnalyseBilan{min-width:0}
-#orionAnalyseAnnuelle>.card{margin-top:8px}
-.op-dashboard{--op-ink:#143b2e;--op-muted:#546a5e;font-size:13.5px;gap:7px}
-.op-dashboard h3{font-size:clamp(16px,4.4vw,21px);font-weight:720}
-.op-bilan-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 2px}
-.op-bilan-heading h2{font-size:20px;font-weight:750}
-.op-bilan-heading time{font-size:12px;color:var(--op-muted)}
-.op-situation.op-alert{
-  border:0;background:#285e49;color:#fff;border-radius:17px;padding:13px;
-  display:grid;grid-template-columns:minmax(0,1fr);gap:4px;
-}
-.op-situation.op-alert[data-tone=danger]{background:#FBEAEC;color:#852332}
-.op-situation.op-alert[data-tone=caution]{background:#f8f0df;color:#674a17}
-.op-situation :where(.op-alert-label,h3,p){color:inherit}
-.op-situation.op-alert h3{font-size:clamp(18px,5vw,23px);font-weight:760;margin:0}
-.op-situation .op-alert-label{font-size:13px;font-weight:640}
-.op-situation-funds{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;
-  padding-top:7px;margin-top:4px;border-top:1px solid currentColor;
-}
-.op-situation-funds small,.op-situation-funds strong{display:block;overflow-wrap:anywhere}
-.op-situation-funds small{font-size:11.5px;opacity:.96}
-.op-situation-funds strong{font-size:17px;font-weight:740}
-.op-situation[data-tone=clear] .op-action{background:white;color:#07543d;border-color:white}
-.op-reading{display:block;color:var(--op-deep);font-size:22px;font-weight:750;margin:4px 0}
-.op-dashboard #op-reperes h3{margin:0 1px 5px}
-.op-dashboard .op-kpi{border:1px solid #e4eee7}
-.op-dashboard .op-kpi>strong{font-size:clamp(15px,5vw,23px);font-weight:740}
-.op-dashboard .op-kpi-label{font-size:12px;font-weight:645}
-.op-dashboard .op-card:is(.op-assistant,.op-decisions)>.op-module-title{font-size:18px;color:#143b2e;font-weight:720}
-.op-dashboard .op-decision-radio{font-size:13px;font-weight:610}
-.op-dashboard .op-result-value,.op-dashboard .op-chart-stat>strong{font-weight:730}
-.op-dashboard #op-assistant>.op-assistant{padding:6px}
-.op-dashboard #op-conseils{background:#e2f0e7}
-.op-dashboard #op-conseils .op-advice-action{background:#096348;border-color:#096348}
-.op-dashboard #op-protection .op-kpi{background:#edf5f1;border-color:transparent}
-#orionAnalyseAnnuelle .an2-line{padding-block:5px}
-#orionAnalyseAnnuelle .an2-chart{max-height:190px}
-.op-dashboard .op-situation.op-alert[data-tone=clear] :is(h3,.op-alert-label){color:#fff}
-.op-dashboard .op-situation.op-alert[data-tone=caution] :is(h3,.op-alert-label){color:#674a17}
-.op-dashboard .op-situation.op-alert[data-tone=danger] :is(h3,.op-alert-label){color:#852332}

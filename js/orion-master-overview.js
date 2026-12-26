@@ -216,9 +216,7 @@
     const state=data.savings?.();
     if(!state)return;
     const old=main.querySelector(':scope > .sv-heros');
-    const master=main.classList.contains('sv-master');
-    const first=master?null:add(null,'div',null,'om-primary om-save-primary');
-    if(!master){
+    const first=add(null,'div',null,'om-primary om-save-primary');
     main.prepend(first);
     hero(first,'Mon épargne',state.total,'Montant total mis de côté dans tes poches',{label:'Transférer entre mes poches',attr:'data-open-transfer'});
     const flagged=(state.pockets||[]).filter(p=>p.security===true);
@@ -227,7 +225,6 @@
       {title:'Ce mois',value:state.monthly,note:state.monthly==null?'Versement à confirmer':'Versement validé',glyph:'savings'},
       {title:'Réserve de sécurité',value:reserve,note:reserve==null?'Aucune poche identifiée':'Poches marquées pour la sécurité',glyph:'shield'}
     ],'Aperçu de ton épargne');
-    }
     const validation=main.querySelector(':scope > .sv-valid');
     const accounts=main.querySelector(':scope > div:has(.sv-pocket)');
     const evolution=main.querySelector(':scope > .card:has(.sv-chart-head)');
@@ -257,22 +254,35 @@
         accounts.querySelector('.sec-head')?.after(split);
       }
     }
-    if(master)return;
     let tail=moveAfter(first,validation);
     tail=moveAfter(tail,evolution);
     tail=moveAfter(tail,accounts);
     if(old) moveAfter(tail,reveal(null,'Voir la couverture de tes dépenses',old));
   }
+  function targets(state) {
+    const known=new Map((state.pockets||[]).filter(p=>p.id).map(p=>[p.id,p]));
+    const active=(state.goals||[]).filter(g=>!g.archived);
+    let reserved=0, goal=0;
+    const links=new Set();
+    for(const row of active){
+      goal+=root.ORION_CORE.cents(row.target);
+      const linked=known.get(row.linkedPocketId);
+      if(linked){
+        if(!links.has(linked.id))reserved+=root.ORION_CORE.cents(linked.balance);
+        links.add(linked.id);
+      } else reserved+=root.ORION_CORE.cents(row.current);
+    }
+    return {count:active.length,reserved:reserved/100,goal:goal/100};
+  }
   function goals(main,data) {
-    if(main.classList.contains('gl07-page'))return;
     const source=data.goals?.();if(!source)return;
-    const measure={count:source.count,reserved:source.currentSum,goal:source.targetSum};
+    const measure=targets(source);
     const global=hero(null,'Progression de mes objectifs',measure.reserved,
-      measure.goal>0?amount(source.remainSum)+' encore à prévoir (calcul par poche ou projet)':'Aucun montant cible défini pour les projets actifs.');
+      measure.goal>0?'sur '+amount(measure.goal)+' d’objectif cumulé (poches liées comptées une seule fois)':'Aucun montant cible défini pour les projets actifs.');
     global.classList.add('om-goals-hero','om-primary');
     if(measure.goal>0){
       const p=add(global,'progress',null,'om-progress');
-      p.max=root.ORION_CORE.cents(measure.goal);p.value=Math.max(0,Math.min(p.max,root.ORION_CORE.cents(measure.goal-source.remainSum)));
+      p.max=root.ORION_CORE.cents(measure.goal);p.value=Math.max(0,Math.min(p.max,root.ORION_CORE.cents(measure.reserved)));
       p.setAttribute('aria-label','Progression globale des objectifs');
     }
     const grid=metrics(null,[
@@ -282,6 +292,15 @@
     grid.classList.add('om-primary');
     const old=main.querySelector(':scope > div:has(> .gl-ov)');
     if(old){
+      const oldTotal=old.querySelector('.gl-ovc.done b');
+      const oldLeft=old.querySelector('.gl-ovc.run b');
+      const progress=measure.goal>0?Math.round(measure.reserved/measure.goal*100):0;
+      if(oldTotal)oldTotal.textContent=amount(measure.reserved);
+      if(oldLeft)oldLeft.textContent=amount(Math.max(0,measure.goal-measure.reserved));
+      const ratio=old.querySelector('.gl-ovc.done .u');
+      const restRatio=old.querySelector('.gl-ovc.run .u');
+      if(ratio)ratio.textContent=progress+'% du total';
+      if(restRatio)restRatio.textContent=Math.max(0,100-progress)+'% du total';
       old.before(grid);
       grid.before(global);
       const moved=reveal(null,'Voir les montants détaillés',old);grid.after(moved);
@@ -302,7 +321,6 @@
     }
   }
   function plus(main) {
-    if(main.classList.contains('rm-plus'))return; // Le menu MASTER remplace l’ancien, sans rubrique dupliquée.
     const top=main.querySelector('.menu-profile');
     if(top) {
       top.classList.add('om-plus-header');

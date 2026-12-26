@@ -15,8 +15,8 @@
 <link rel="stylesheet" href="./css/orion-expenses.css">
 <link rel="stylesheet" href="./css/orion-planning.css">
 <link rel="stylesheet" href="./css/orion-analysis.css">
-<link rel="stylesheet" href="./css/orion-savings-release.css">
-<link rel="stylesheet" href="./css/orion-goals-release.css">
+<link rel="stylesheet" href="./css/orion-savings.css">
+<link rel="stylesheet" href="./css/orion-goals.css">
 <link rel="stylesheet" href="./css/orion-consolidation.css?v=7.3">
 <link rel="stylesheet" href="./css/orion-bilan.css">
 <link rel="stylesheet" href="./css/orion-a3.css">
@@ -24,11 +24,6 @@
 <link rel="stylesheet" href="./css/orion-master-overview.css">
 <link rel="stylesheet" href="./css/orion-master-icons.css">
 <link rel="stylesheet" href="./css/orion-master-shell.css">
-<link rel="stylesheet" href="./css/orion-accueil-premium.css">
-<link rel="stylesheet" href="./css/orion-planning-premium.css">
-<link rel="stylesheet" href="./css/orion-depenses-premium.css">
-<link rel="stylesheet" href="./css/orion-analyse-premium.css">
-<link rel="stylesheet" href="./css/orion-release-plus.css">
 </head>
 <body>
 <div id="app" class="app">
@@ -39,7 +34,7 @@
       <button type="button" class="bell master-top-control" id="bellBtn" aria-label="Notifications"><svg class="master-icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3Zm5 3a2 2 0 0 0 4 0"/></svg><span id="bellBadge" hidden></span></button>
     </div>
     <p class="master-tagline">Ton argent, ton avenir, tes décisions.</p>
-    <div class="master-page-row"><h1 id="title">Budget Orion</h1><div class="rm-period" id="rmPeriod"><button type="button" data-rm-period-shift="-1" aria-label="Mois précédent">‹</button><button type="button" id="periodBtn" class="period-pill" aria-label="Choisir le mois affiché">Période⌄</button><button type="button" data-rm-period-shift="1" aria-label="Mois suivant">›</button><small id="rmPeriodStatus" aria-live="polite"></small></div></div>
+    <div class="master-page-row"><h1 id="title">Budget Orion</h1><button type="button" id="periodBtn" class="period-pill">Août 2026⌄</button></div>
   </header>
   <main id="view"></main>
   <nav class="nav" id="nav" aria-label="Navigation principale">
@@ -67,21 +62,9 @@
 <script src="./js/orion-bilan.js"></script>
 <script src="./js/orion-premium-decisions.js"></script>
 <script src="./js/orion-bilan-premium.js"></script>
-<script src="./js/orion-master-overview-release.js"></script>
+<script src="./js/orion-master-overview.js"></script>
 <script src="./js/orion-master-expenses.js"></script>
-<script src="./js/orion-hybrid.js"></script>
-<script src="./js/orion-hybrid-role.js"></script>
-<script src="./js/orion-hybrid-reconcile.js"></script>
-<script src="./js/orion-hybrid-reserve.js"></script>
-<script src="./js/orion-rc-goals.js"></script>
-<script src="./js/orion-rc-rules.js"></script>
-<script src="./js/orion-rc-expense.js"></script>
-<script src="./js/orion-rc-credit.js"></script>
-<script src="./js/orion-rc2-credit-model.js"></script>
-<script src="./js/orion-rc2-history.js"></script>
-<script src="./js/orion-rc4-release-plan.js"></script>
-<script src="./js/orion-hybrid-app.js"></script>
-<script src="./js/orion-app-rc3-release-master.js"></script>
+<script src="./js/app.js"></script>
 <script src="./js/orion-a3-navigation.js"></script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));}</script>
 </body>
